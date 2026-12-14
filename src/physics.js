@@ -10,37 +10,52 @@ import * as THREE from 'three';
  */
 
 /** Même déformation que slogoDeform (materials.js), côté CPU. */
-export function deform(out, p, bend, angle, twist) {
+export function deform(out, p, u) {
+  const bend = u.uBend.value;
+  const angle = u.uBendAngle.value;
+  const twist = u.uTwist.value;
+  const w = u.uWave.value;
+  const pz = p.z + w.y * Math.sin((p.x * Math.cos(w.x) + p.y * Math.sin(w.x)) * w.z + w.w);
   const dx = Math.cos(angle);
   const dy = Math.sin(angle);
-  const u = p.x * dx + p.y * dy;
+  const uu = p.x * dx + p.y * dy;
   const v = -p.x * dy + p.y * dx;
-  const ta = twist * u;
-  const v2 = v * Math.cos(ta) - p.z * Math.sin(ta);
-  const z2 = v * Math.sin(ta) + p.z * Math.cos(ta);
-  let u3 = u;
+  const ta = twist * uu;
+  const v2 = v * Math.cos(ta) - pz * Math.sin(ta);
+  const z2 = v * Math.sin(ta) + pz * Math.cos(ta);
+  let u3 = uu;
   let z3 = z2;
   if (Math.abs(bend) > 1e-4) {
     const R = 1 / bend;
     const r = R - z2;
-    u3 = r * Math.sin(u * bend);
-    z3 = R - r * Math.cos(u * bend);
+    u3 = r * Math.sin(uu * bend);
+    z3 = R - r * Math.cos(uu * bend);
   }
-  return out.set(dx * u3 - dy * v2, dy * u3 + dx * v2, z3);
+  out.set(dx * u3 - dy * v2, dy * u3 + dx * v2, z3);
+  // Étirement / écrasement, comme slogoSoft : la physique voit la lettre
+  // telle qu'elle est dessinée.
+  const s = u.uStretch.value;
+  if (Math.abs(s.w) > 1e-4) {
+    const along = out.x * s.x + out.y * s.y + out.z * s.z;
+    out.set(
+      out.x + s.x * along * s.w * 1.5 - out.x * s.w * 0.5,
+      out.y + s.y * along * s.w * 1.5 - out.y * s.w * 0.5,
+      out.z + s.z * along * s.w * 1.5 - out.z * s.w * 0.5,
+    );
+  }
+  return out;
 }
 
 /**
- * Sphères de volume d'une lettre : sommets de l'arête (relief maximal),
- * répartis par échantillonnage du point le plus éloigné.
+ * Sphères de volume d'une lettre : points intérieurs assez loin du bord,
+ * répartis par échantillonnage du point le plus éloigné. Rayon : la plus
+ * petite des deux marges, jusqu'au bord ou jusqu'à la face.
  */
-export function makeProxies(geometry, spacing = 0.12) {
-  const pos = geometry.attributes.position;
-  let zmax = 0;
-  for (let i = 0; i < pos.count; i++) zmax = Math.max(zmax, pos.getZ(i));
-  const ridge = [];
-  for (let i = 0; i < pos.count; i++) {
-    if (pos.getZ(i) > zmax * 0.8) ridge.push({ p: new THREE.Vector3(pos.getX(i), pos.getY(i), 0), r: pos.getZ(i) });
-  }
+export function makeProxies(geometry, spacing = 0.075) {
+  const { samples, depth } = geometry.userData;
+  const ridge = samples
+    .filter((s) => s.d > 0.012)
+    .map((s) => ({ p: new THREE.Vector3(s.x, s.y, 0), r: Math.min(s.d, depth) }));
   const chosen = [ridge[0]];
   const dist = ridge.map((c) => c.p.distanceTo(ridge[0].p));
   for (;;) {
@@ -52,7 +67,7 @@ export function makeProxies(geometry, spacing = 0.12) {
         best = i;
       }
     });
-    if (best < 0 || chosen.length > 60) break;
+    if (best < 0 || chosen.length > 120) break;
     chosen.push(ridge[best]);
     ridge.forEach((c, i) => (dist[i] = Math.min(dist[i], c.p.distanceTo(ridge[best].p))));
   }
@@ -66,6 +81,7 @@ const arm = new THREE.Vector3();
 const velA = new THREE.Vector3();
 const velB = new THREE.Vector3();
 const dq = new THREE.Quaternion();
+const pairNormal = new THREE.Vector3();
 
 export class Heap {
   constructor(letters, seed) {
@@ -89,6 +105,8 @@ export class Heap {
     }
     this.seed = seed;
     this.center = new THREE.Vector3();
+    // État de chaque paire : temps passé imbriquées, temps de libération restant.
+    this.pairs = new Map();
     this.time = 0;
     this.scale = 1;
     this.reset();
@@ -104,6 +122,14 @@ export class Heap {
       b.w.set(0, 0, 0);
       for (const c of l.contacts) c.weight = 0;
     }
+    this.pairs.clear();
+  }
+
+  pair(i, j) {
+    const key = i * 64 + j;
+    let s = this.pairs.get(key);
+    if (!s) this.pairs.set(key, (s = { locked: 0, ghost: 0 }));
+    return s;
   }
 
   /** Sphères en coordonnées monde, pour la pose courante. */
@@ -113,7 +139,7 @@ export class Heap {
     let radius = 0;
     l.scale = this.scale;
     l.proxies.forEach((pr, i) => {
-      deform(l.world[i], pr.p, u.uBend.value, u.uBendAngle.value, u.uTwist.value)
+      deform(l.world[i], pr.p, u)
         .multiplyScalar(this.scale)
         .applyQuaternion(b.q)
         .add(b.x);
@@ -157,9 +183,18 @@ export class Heap {
         const b = l.body;
         b.f.set(0, 0, 0);
         b.t.set(0, 0, 0);
-        // Attraction vers le centre de l'amas, plus raide en profondeur pour
-        // qu'il reste face à la caméra.
-        tmp.subVectors(this.center, b.x);
+        // Attraction vers la place de la lettre dans l'amas, plus raide en
+        // profondeur pour qu'il reste face à la caméra. Les places tournent
+        // lentement : les lettres glissent les unes contre les autres et
+        // l'amas se redistribue au lieu de se figer.
+        const a = this.time * t.orbit + l.phase;
+        tmp2.copy(l.tangled.position).multiplyScalar(t.spread);
+        tmp.set(
+          tmp2.x * Math.cos(a) - tmp2.y * Math.sin(a),
+          tmp2.x * Math.sin(a) + tmp2.y * Math.cos(a),
+          tmp2.z * Math.cos(a * 0.7),
+        );
+        tmp.add(this.center).sub(b.x);
         b.f.x += tmp.x * t.gather;
         b.f.y += tmp.y * t.gather;
         b.f.z += tmp.z * t.gather * 2.5;
@@ -185,7 +220,38 @@ export class Heap {
         const A = this.letters[i];
         for (let j = i + 1; j < this.letters.length; j++) {
           const B = this.letters[j];
-          if (A.body.x.distanceTo(B.body.x) > A.body.radius + B.body.radius) continue;
+          const gap = A.body.x.distanceTo(B.body.x);
+          const size = A.body.radius + B.body.radius;
+          // Entrelacement : deux lettres passées l'une dans l'autre (un A dans
+          // le trou du o) ne se chevauchent pas, mais rien ne les en fait
+          // sortir. Imbriquées trop longtemps, elles se libèrent : leurs
+          // collisions sont suspendues le temps de s'écarter.
+          const ps = this.pair(i, j);
+          if (s === 0) {
+            if (ps.ghost > 0) {
+              ps.ghost -= dt;
+              if (gap > size * t.unlockRatio) ps.ghost = 0;
+            } else if (gap < size * t.lockRatio) {
+              ps.locked += dt;
+              if (ps.locked > t.lockTime) {
+                ps.ghost = t.ghostTime;
+                ps.locked = 0;
+              }
+            } else {
+              ps.locked = Math.max(0, ps.locked - dt * 2);
+            }
+          }
+          if (ps.ghost > 0) {
+            force.subVectors(A.body.x, B.body.x);
+            if (force.lengthSq() < 1e-8) force.set(1, 0, 0);
+            force.setLength(t.escape);
+            A.body.f.add(force);
+            B.body.f.sub(force);
+            continue;
+          }
+          if (gap > size) continue;
+          let deepest = 0;
+          pairNormal.set(0, 0, 0);
           for (let a = 0; a < A.world.length; a++) {
             const pa = A.world[a];
             const ra = (A.proxies[a].r + A.extra) * this.scale;
@@ -200,6 +266,8 @@ export class Heap {
               const rel = this.pointVelocity(velA, A.body, mid).sub(this.pointVelocity(velB, B.body, mid));
               const vn = rel.dot(n);
               const fn = Math.max(0, t.contact * (rr - d) - t.contactDamping * vn);
+              deepest = Math.max(deepest, rr - d);
+              pairNormal.addScaledVector(n, rr - d);
               if (record) {
                 const pen = rr - d;
                 const ca = A.contacts[j];
@@ -218,6 +286,15 @@ export class Heap {
               this.applyForce(A.body, mid, force);
               this.applyForce(B.body, mid, force.negate());
             }
+          }
+          // Correction de position : au-delà d'une légère interpénétration
+          // (rendue par les bosses), on écarte directement les deux lettres.
+          // Les ressorts seuls laissaient des lettres se fondre l'une dans l'autre.
+          const excess = deepest - t.slop;
+          if (excess > 0 && pairNormal.lengthSq() > 0) {
+            pairNormal.normalize().multiplyScalar(excess * t.separation * 0.5);
+            A.body.x.add(pairNormal);
+            B.body.x.sub(pairNormal);
           }
         }
       }

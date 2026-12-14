@@ -64,11 +64,16 @@ function distToBoundary(x, y, contours) {
 }
 
 /**
- * Lettre gonflée façon coussin : maillage dense (grille hexagonale + contour,
- * triangulé par Delaunay), relief en quart de cercle selon la distance au
- * bord, face avant et arrière soudées sur le contour.
+ * Lettre en coussin rectangulaire, comme dans Squish : flancs droits, arêtes
+ * arrondies, dessus légèrement bombé. Les faces avant et arrière sont un
+ * maillage dense (grille hexagonale + contour, triangulé par Delaunay) dont
+ * le relief suit la distance au bord ; les flancs relient les deux contours
+ * sur toute la profondeur, contre-formes comprises.
+ *
+ * Coupe : flanc vertical jusqu'à `depth - corner`, quart de cercle de rayon
+ * `corner`, puis plateau qui gonfle de `puff`.
  */
-function inflate(contours, { step, radius }) {
+function inflate(contours, { step, depth, corner, puff }) {
   const boundary = contours.map((c) => resample(c, step));
   const flat = boundary.flat();
   const nb = flat.length;
@@ -104,28 +109,76 @@ function inflate(contours, { step, radius }) {
     kept.push(ccw ? [tris[t], tris[t + 1], tris[t + 2]] : [tris[t], tris[t + 2], tris[t + 1]]);
   }
 
-  // Sommets : contour (z = 0, partagé), intérieur avant, intérieur arrière.
+  // Relief des faces : le contour est en haut du flanc (z = wall).
+  const wall = depth - corner;
   const ni = interior.length;
-  const height = new Float32Array(all.length);
+  const height = new Float32Array(all.length).fill(wall);
+  const dist = new Float32Array(all.length);
   for (let i = nb; i < all.length; i++) {
     const d = distToBoundary(all[i].x, all[i].y, boundary);
-    const t = Math.min(d / radius, 1);
-    height[i] = radius * Math.sqrt(1 - (1 - t) * (1 - t)) + Math.max(0, d - radius) * 0.35;
+    const t = Math.min(d / corner, 1);
+    const plateau = Math.min(Math.max(d - corner, 0) / (corner * 1.5), 1);
+    dist[i] = d;
+    height[i] = wall + corner * Math.sqrt(1 - (1 - t) * (1 - t)) + puff * plateau * (2 - plateau);
   }
-  const front = (i) => i;
-  const back = (i) => (i < nb ? i : i + ni);
 
-  const positions = new Float32Array((nb + ni * 2) * 3);
+  // Sommets : contour haut, intérieur avant, intérieur arrière, contour bas,
+  // puis les rangées intermédiaires du flanc.
+  const rows = Math.max(2, Math.round((2 * wall) / step));
+  const bottom = nb + ni * 2;
+  const middle = bottom + nb;
+  const ring = (j, i) => (j === 0 ? i : j === rows ? bottom + i : middle + (j - 1) * nb + i);
+  const front = (i) => i;
+  const back = (i) => (i < nb ? bottom + i : i + ni);
+
+  const positions = new Float32Array((middle + (rows - 1) * nb) * 3);
   for (let i = 0; i < all.length; i++) {
     positions.set([all[i].x, all[i].y, height[i]], front(i) * 3);
-    if (i >= nb) positions.set([all[i].x, all[i].y, -height[i]], back(i) * 3);
+    positions.set([all[i].x, all[i].y, -height[i]], back(i) * 3);
   }
+  for (let j = 1; j < rows; j++) {
+    const z = wall - (j * 2 * wall) / rows;
+    for (let i = 0; i < nb; i++) positions.set([flat[i].x, flat[i].y, z], ring(j, i) * 3);
+  }
+
   const index = [];
   for (const [a, b, c] of kept) {
     index.push(front(a), front(b), front(c));
     index.push(back(a), back(c), back(b));
   }
-  return { positions, index };
+
+  // Flancs : orientés vers l'extérieur de la matière (dehors pour le
+  // contour, dans le vide pour une contre-forme).
+  let offset = 0;
+  for (const contour of boundary) {
+    const n = contour.length;
+    const p0 = contour[0];
+    const p1 = contour[1];
+    const len = p0.distanceTo(p1) || 1;
+    const leftInside = inside(
+      (p0.x + p1.x) / 2 - ((p1.y - p0.y) / len) * 0.5,
+      (p0.y + p1.y) / 2 + ((p1.x - p0.x) / len) * 0.5,
+      boundary,
+    );
+    for (let k = 0; k < n; k++) {
+      const a = offset + k;
+      const b = offset + ((k + 1) % n);
+      for (let j = 0; j < rows; j++) {
+        const a0 = ring(j, a);
+        const b0 = ring(j, b);
+        const a1 = ring(j + 1, a);
+        const b1 = ring(j + 1, b);
+        if (leftInside) index.push(a0, a1, b0, b0, a1, b1);
+        else index.push(a0, b0, a1, b0, b1, a1);
+      }
+    }
+    offset += n;
+  }
+
+  // Points intérieurs et leur distance au bord : servent aux sphères de
+  // volume de la physique.
+  const samples = interior.map((p, i) => ({ x: p.x, y: p.y, d: dist[nb + i] }));
+  return { positions, index, samples };
 }
 
 /**
@@ -133,7 +186,7 @@ function inflate(contours, { step, radius }) {
  * (origine = centre de la boîte englobante) ; `rest` donne sa place dans le
  * logo, lui-même centré sur l'origine.
  */
-export function buildLetters({ step = 7, radius = 30 } = {}) {
+export function buildLetters({ step = 7, depth = 46, corner = 22, puff = 7 } = {}) {
   const svg = `<svg xmlns="http://www.w3.org/2000/svg"><path d="${LOGO_D}"/></svg>`;
   const data = new SVGLoader().parse(svg);
   const shapes = data.paths.flatMap((p) => p.toShapes(true));
@@ -153,7 +206,7 @@ export function buildLetters({ step = 7, radius = 30 } = {}) {
   const logoCenter = logoBox.getCenter(new THREE.Vector2());
 
   return letters.map((l, i) => {
-    const { positions, index } = inflate(l.contours, { step, radius });
+    const { positions, index, samples } = inflate(l.contours, { step, depth, corner, puff });
     const c = l.box.getCenter(new THREE.Vector2());
     const logoUv = new Float32Array((positions.length / 3) * 2);
     for (let v = 0; v < positions.length / 3; v++) {
@@ -170,6 +223,8 @@ export function buildLetters({ step = 7, radius = 30 } = {}) {
     geometry.setAttribute('aLogo', new THREE.BufferAttribute(logoUv, 2));
     geometry.setIndex(index);
     geometry.computeVertexNormals();
+    geometry.userData.samples = samples.map((s) => ({ x: (s.x - c.x) * SCALE, y: (s.y - c.y) * SCALE, d: s.d * SCALE }));
+    geometry.userData.depth = depth * SCALE;
     const size = l.box.getSize(new THREE.Vector2()).multiplyScalar(SCALE);
     return {
       index: i,

@@ -2,7 +2,7 @@ import './style.scss';
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { buildLetters, logoSize } from './logo.js';
-import { Heap, deform } from './physics.js';
+import { Heap, deform, makeProxies } from './physics.js';
 import { MATERIALS, MATERIAL_KEYS, createMaterial, letterUniforms } from './materials.js';
 
 const MAX_SHELLS = 48;
@@ -79,7 +79,9 @@ scene.add(backdrop);
 
 // ---------------------------------------------------------------- lettres
 
-const letters = buildLetters();
+// Forme des lettres (unités SVG), réglable depuis le debugger.
+const shape = { depth: 46, corner: 22, puff: 7, step: 7 };
+const letters = buildLetters(shape);
 const bounds = logoSize(letters);
 const random = rng(7);
 
@@ -93,21 +95,16 @@ for (const l of letters) {
   l.mesh.frustumCulled = false;
   heap.add(l.mesh);
 
-  // Pose de départ dans l'amas (la physique la desserre ensuite) :
-  // orientation quelconque, enroulement partiel autour d'un axe pris au
-  // hasard — assez pour s'entremêler, pas au point de perdre la lettre.
-  const angle = random() * Math.PI;
-  const extent = Math.abs(Math.cos(angle)) * l.size.x + Math.abs(Math.sin(angle)) * l.size.y;
-  const curl = (0.45 + random() * 0.5) * Math.PI * (random() < 0.5 ? -1 : 1);
+  // Pose de départ dans l'amas (la physique la desserre ensuite). La
+  // déformation, elle, n'est pas figée : voir writhe().
   l.tangled = {
     position: new THREE.Vector3((random() - 0.5) * 2.2, (random() - 0.5) * 1.3, (random() - 0.5) * 0.8),
     // Rotations modérées hors du plan : les lettres restent lisibles, de face ou de trois quarts.
     rotation: new THREE.Euler((random() - 0.5) * 1.6, (random() - 0.5) * 1.8, (random() - 0.5) * Math.PI * 2),
-    bend: curl / extent,
-    twist: (random() - 0.5) * 2,
   };
-  l.uniforms.uBendAngle.value = angle;
   l.phase = random() * Math.PI * 2;
+  // Fréquences propres de la lettre : chacune se tortille à son rythme.
+  l.freq = Array.from({ length: 8 }, () => 0.6 + random() * 0.9);
   // Ressort de la lettre : p = 0 au repos, 1 dans l'amas ; il dépasse.
   l.p = 0;
   l.v = 0;
@@ -202,7 +199,7 @@ async function toggleDebug() {
     return;
   }
   const { createDebug } = await import('./debug.js');
-  debug = createDebug({ letters, tuning, setLetterMaterial, applyShells, assign, setTangled });
+  debug = createDebug({ letters, tuning, shape, rebuildShape, setLetterMaterial, applyShells, assign, setTangled });
 }
 if (param.has('debug')) toggleDebug();
 
@@ -225,17 +222,31 @@ const tuning = {
   follow: 0.12,
   sway: 1,
   // Physique de l'amas
+  // Déformation libre
+  writhe: 0.75,
+  writheSpeed: 0.9,
+  twist: 2.2,
+  wave: 0.05,
   heapScale: 1.5, // les lettres grossissent en rejoignant l'amas
   gather: 16,
+  spread: 0.45, // places des lettres dans l'amas (part de la pose de départ)
+  orbit: 0.18, // rotation des places : l'amas se redistribue
+  lockRatio: 0.32, // en deçà (distance des centres / tailles), les lettres sont imbriquées
+  lockTime: 2.5, // s imbriquées avant de se libérer
+  ghostTime: 1.2,
+  unlockRatio: 0.5,
+  escape: 9,
   churn: 0.25,
-  contact: 350, // plus mou : les lettres s'enfoncent un peu, les bosses font le reste
+  contact: 650,
+  slop: 0.015, // interpénétration tolérée (rendue en bosse)
+  separation: 0.35, // part de l'excès corrigée à chaque sous-pas
   contactDamping: 10,
   friction: 2,
   linearDamping: 3.5,
   angularDamping: 3,
   cursorRadius: 0.22,
   // Mollesse
-  squish: 1, // part de l'enfoncement rendue en bosse
+  squish: 0.8, // part de l'enfoncement rendue en bosse
   dentRadius: 0.35,
   pokeDepth: 0.14,
   pokeRadius: 0.4,
@@ -356,7 +367,7 @@ function soften(l, dt) {
   let near = Infinity;
   if (!reducedMotion && pointerInside) {
     for (const pr of l.proxies) {
-      deform(proxyW, pr.p, u.uBend.value, u.uBendAngle.value, u.uTwist.value).applyMatrix4(l.mesh.matrixWorld);
+      deform(proxyW, pr.p, u).applyMatrix4(l.mesh.matrixWorld);
       near = Math.min(near, raycaster.ray.distanceToPoint(proxyW) - (pr.r + l.extra) * s);
     }
   }
@@ -380,6 +391,45 @@ function soften(l, dt) {
   // Flexion : la lettre plie sous le doigt et sous les lettres qui l'appuient.
   const pressure = press + l.dents.reduce((sum, d) => sum + Math.max(d.d, 0), 0) * 6;
   spring(l.flex, reducedMotion ? 0 : Math.min(pressure, 1.5) * tuning.flex * l.flexSign, dt);
+}
+
+/**
+ * Déformation libre : rien n'est figé. L'axe d'enroulement tourne, la
+ * courbure change de signe, la torsion de sens, une ondulation parcourt la
+ * lettre ; le tout s'emballe quand on la pousse ou qu'elle bouge vite.
+ */
+function writhe(l, p, dt) {
+  const u = l.uniforms;
+  const f = l.freq;
+  const k = time * tuning.writheSpeed;
+  const wave = (i, j) => 0.6 * Math.sin(k * f[i] + l.phase * (i + 1)) + 0.4 * Math.sin(k * f[j] * 1.7 + l.phase * (j + 2));
+  const engaged = reducedMotion ? 0 : p;
+  // Agitation : vitesse, pression du curseur, contacts.
+  const agitation = Math.min(
+    l.velocity.length() * 0.4 + Math.max(l.poke.d, 0) * 6 + l.dents.reduce((s, d) => s + Math.max(d.d, 0), 0) * 4,
+    1,
+  );
+  l.agitation = (l.agitation ?? 0) + (agitation - (l.agitation ?? 0)) * Math.min(dt * 3, 1);
+  const amount = engaged * tuning.writhe * (0.55 + 0.9 * l.agitation);
+  l.writhePhase = (l.writhePhase ?? 0) + dt * tuning.writheSpeed * (1 + l.agitation * 2);
+
+  const maxBend = 0.6 / l.geometry.userData.depth;
+  u.uBendAngle.value = l.phase + k * 0.35 * f[0] + wave(1, 2) * 1.2;
+  u.uBend.value = THREE.MathUtils.clamp(wave(3, 4) * maxBend * amount + l.flex.d, -maxBend, maxBend);
+  u.uTwist.value = wave(5, 6) * tuning.twist * amount;
+  u.uWave.value.set(l.phase * 2 + k * 0.2, tuning.wave * amount * (0.5 + 0.5 * wave(7, 0)), 5 + f[2] * 3, l.writhePhase * 3);
+}
+
+/** Reconstruit les lettres après un changement de forme (debugger). */
+function rebuildShape() {
+  const fresh = buildLetters(shape);
+  letters.forEach((l, i) => {
+    l.geometry.dispose();
+    l.geometry = fresh[i].geometry;
+    l.mesh.geometry = l.geometry;
+    l.proxies = makeProxies(l.geometry);
+    l.world = l.proxies.map(() => new THREE.Vector3());
+  });
 }
 
 const cursor = { origin: new THREE.Vector3(), dir: new THREE.Vector3(), velocity: new THREE.Vector3(), active: false, radius: 0.2 };
@@ -422,8 +472,6 @@ function step(dt) {
       }
     }
     const p = l.p;
-    const t = l.tangled;
-    const sway = reducedMotion ? 0 : Math.min(Math.max(p, 0), 1) * tuning.sway;
 
     // Pose : du logo vers le corps simulé dans l'amas (extrapolé quand le
     // ressort dépasse, d'où le rebond).
@@ -434,8 +482,9 @@ function step(dt) {
     const u = l.uniforms;
     u.uTime.value = time;
     soften(l, dt);
-    u.uBend.value = t.bend * p * (1 + Math.sin(time * 1.3 + l.phase) * 0.08 * sway) + l.flex.d;
-    u.uTwist.value = t.twist * p;
+    // Courbure plafonnée selon l'épaisseur : au-delà, la face intérieure se
+    // retournerait et se froisserait.
+    writhe(l, p, dt);
     // Ondulation de surface : entretenue par les ressorts du logo et de la mollesse.
     const agitation = Math.abs(l.v) + Math.abs(l.flex.v) * 0.5 + Math.abs(l.poke.v) * 8;
     u.uJiggle.value = reducedMotion ? 0 : Math.min(agitation * tuning.jiggle, tuning.jiggle * 3);

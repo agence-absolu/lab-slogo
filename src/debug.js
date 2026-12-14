@@ -14,7 +14,7 @@ const SHELL_LABELS = {
  * par texture. Les réglages d'une texture valent pour la lettre qui la porte
  * (et pour toutes, avec ?m=…). « Copier » met la config dans le presse-papiers.
  */
-export function createDebug({ letters, tuning, setLetterMaterial, applyShells, assign, setTangled }) {
+export function createDebug({ letters, tuning, shape, rebuildShape, setLetterMaterial, applyShells, assign, setTangled }) {
   const gui = new GUI({ title: 'Slogo — debugger' });
 
   // Attribution
@@ -25,6 +25,27 @@ export function createDebug({ letters, tuning, setLetterMaterial, applyShells, a
     attribution.add(choice, NAMES[i], options).onChange((k) => setLetterMaterial(l, k)),
   );
   attribution.add({ tout: () => assign([choice.A]) }, 'tout').name('Matière du A partout');
+
+  // Forme : reconstruit les maillages au relâchement du curseur.
+  const form = gui.addFolder('Forme des lettres');
+  const rebuild = () => {
+    shape.corner = Math.min(shape.corner, shape.depth - 1);
+    rebuildShape();
+    cornerCtrl.updateDisplay();
+  };
+  form.add(shape, 'depth', 10, 120, 1).name('Profondeur (demi)').onFinishChange(rebuild);
+  const cornerCtrl = form.add(shape, 'corner', 2, 80, 1).name('Arrondi des arêtes').onFinishChange(rebuild);
+  form.add(shape, 'puff', 0, 40, 1).name('Bombé du dessus').onFinishChange(rebuild);
+  form.add(shape, 'step', 4, 14, 0.5).name('Maillage (pas, plus petit = plus fin)').onFinishChange(rebuild);
+  form.close();
+
+  // Déformation libre
+  const free = gui.addFolder('Déformation libre');
+  free.add(tuning, 'writhe', 0, 2, 0.01).name('Amplitude');
+  free.add(tuning, 'writheSpeed', 0, 4, 0.05).name('Vitesse');
+  free.add(tuning, 'twist', 0, 6, 0.05).name('Torsion');
+  free.add(tuning, 'wave', 0, 0.2, 0.005).name('Ondulation');
+  free.close();
 
   // Animation
   const anim = gui.addFolder('Animation');
@@ -42,8 +63,15 @@ export function createDebug({ letters, tuning, setLetterMaterial, applyShells, a
   const phys = gui.addFolder('Physique de l’amas');
   phys.add(tuning, 'heapScale', 1, 3, 0.05).name('Taille des lettres dans l’amas');
   phys.add(tuning, 'gather', 0, 40, 0.5).name('Attraction au centre');
+  phys.add(tuning, 'spread', 0, 1.5, 0.01).name('Écartement des places');
+  phys.add(tuning, 'orbit', 0, 1, 0.01).name('Rotation des places');
+  phys.add(tuning, 'lockTime', 0.5, 10, 0.1).name('Entrelacement : durée maxi (s)');
+  phys.add(tuning, 'lockRatio', 0, 0.8, 0.01).name('Entrelacement : seuil');
+  phys.add(tuning, 'escape', 0, 30, 0.5).name('Entrelacement : force de sortie');
   phys.add(tuning, 'churn', 0, 2, 0.01).name('Brassage (couple)');
   phys.add(tuning, 'contact', 50, 3000, 10).name('Contact : raideur');
+  phys.add(tuning, 'slop', 0, 0.1, 0.001).name('Contact : chevauchement toléré');
+  phys.add(tuning, 'separation', 0, 1, 0.01).name('Contact : séparation forcée');
   phys.add(tuning, 'contactDamping', 0, 60, 0.5).name('Contact : amorti');
   phys.add(tuning, 'friction', 0, 20, 0.1).name('Frottement');
   phys.add(tuning, 'linearDamping', 0, 15, 0.1).name('Amorti linéaire');

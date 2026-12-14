@@ -28,6 +28,7 @@ uniform float uTime;
 uniform float uBend;
 uniform float uBendAngle;
 uniform float uTwist;
+uniform vec4 uWave; // ondulation : angle, amplitude, fréquence, phase
 uniform float uJiggle;
 uniform float uShells;
 uniform float uFurLen;
@@ -51,6 +52,9 @@ varying float vShell;
 vec3 slogoDeform(vec3 p) {
   vec2 dir = vec2(cos(uBendAngle), sin(uBendAngle));
   vec2 perp = vec2(-dir.y, dir.x);
+  // Ondulation hors du plan, qui parcourt la lettre comme un ver.
+  vec2 wdir = vec2(cos(uWave.x), sin(uWave.x));
+  p.z += uWave.y * sin(dot(p.xy, wdir) * uWave.z + uWave.w);
   float u = dot(p.xy, dir);
   float v = dot(p.xy, perp);
   float z = p.z;
@@ -78,7 +82,7 @@ vec3 slogoDeform(vec3 p) {
 vec3 slogoSoft(vec3 p) {
   for (int i = 0; i < SLOGO_DENTS; i++) {
     float w = 1.0 - smoothstep(0.0, uDent[i].w, length(p - uDent[i].xyz));
-    p += uDentN[i] * w * w;
+    p += uDentN[i] * w * w * w; // profil doux : pas de méplat à arête vive
   }
   // Curseur : creux dans l'axe du regard, bourrelet autour, et la matière
   // entraînée dans le sens du geste.
@@ -95,7 +99,8 @@ vec3 slogoSoft(vec3 p) {
   if (abs(s) > 1e-4) {
     vec3 sd = uStretch.xyz;
     float along = dot(p, sd);
-    p += sd * along * s - (p - sd * along) * s * 0.5;
+    // ×(1 + s) dans l'axe, ×(1 − s/2) en travers : volume à peu près constant.
+    p += sd * along * s * 1.5 - p * s * 0.5;
   }
   return p;
 }
@@ -109,7 +114,8 @@ const VERTEX_NORMAL = /* glsl */ `
 vec3 sN0 = normalize(normal);
 vec3 sT = normalize(cross(sN0, abs(sN0.y) < 0.99 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0)));
 vec3 sB = cross(sN0, sT);
-float sJ = sin(dot(position, vec3(11.0, 9.0, 7.0)) + uTime * 16.0) * uJiggle;
+// Ondes larges : serrées, elles froissaient le métal.
+float sJ = sin(dot(position, vec3(4.0, 3.4, 2.8)) + uTime * 11.0) * uJiggle;
 vec3 sP0 = position + sN0 * sJ;
 const float sE = 0.003;
 vec3 sP = slogoAll(sP0);
@@ -454,6 +460,7 @@ export function letterUniforms() {
     uBend: { value: 0 },
     uBendAngle: { value: 0 },
     uTwist: { value: 0 },
+    uWave: { value: new THREE.Vector4() },
     uJiggle: { value: 0 },
     uShells: { value: 0 },
     uFurLen: { value: 0 },
