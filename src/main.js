@@ -221,7 +221,7 @@ const tuning = {
   tangleStiffness: 32,
   tangleDamping: 6.5,
   untangleStiffness: 55,
-  untangleDamping: 7.5,
+  untangleDamping: 10, // retour presque sans rebond
   stagger: 0.09,
   jiggle: 0, // ondulation de surface au dénouement : ses ondes serrées froissaient les lettres
   follow: 0.12,
@@ -410,20 +410,25 @@ function soften(l, dt) {
   // Le creux suit le geste : il se forme quand le curseur passe ou appuie
   // en bougeant, et la matière se reforme dès qu'il s'arrête.
   const motion = Math.min(cursor.velocity.length() / tuning.pushSpeed, 1);
-  spring(l.poke, press * tuning.pokeDepth * (tuning.pokeRest + (1 - tuning.pokeRest) * motion), dt);
+  // Seulement dans l'amas : sur le logo au repos, le creux suivait le
+  // curseur qui passait sous les lettres et les faisait onduler.
+  spring(l.poke, press * engaged * tuning.pokeDepth * (tuning.pokeRest + (1 - tuning.pokeRest) * motion), dt);
   u.uRayO.value.copy(raycaster.ray.origin).applyMatrix4(invMatrix);
   u.uRayD.value.copy(raycaster.ray.direction).transformDirection(invMatrix);
   u.uPoke.value.set(tuning.pokeRadius / s, l.poke.d / s);
 
   // Le geste entraîne la matière sous le curseur.
-  tmpV.copy(cursor.velocity).multiplyScalar(tuning.pokeDrag * press).clampLength(0, 0.12).applyQuaternion(invQ);
+  tmpV.copy(cursor.velocity).multiplyScalar(tuning.pokeDrag * press * engaged).clampLength(0, 0.12).applyQuaternion(invQ);
   u.uDrag.value.lerp(tmpV.divideScalar(s), 0.25);
 
   // Étirement dans le sens du mouvement ; le ressort, en dépassant, écrase
   // la lettre quand elle s'arrête : c'est la gelée.
   const speed = l.velocity.length();
   if (speed > 0.05) l.stretchDir.copy(l.velocity).normalize().applyQuaternion(invQ);
-  spring(l.stretch, reducedMotion ? 0 : Math.min(speed * tuning.stretch, tuning.stretchMax), dt);
+  // Seulement dans l'amas : pendant le retour, la vitesse du trajet étirait
+  // les lettres jusqu'à les faire déborder sur leurs voisines.
+  const inHeap = THREE.MathUtils.clamp(l.p, 0, 1) ** 2;
+  spring(l.stretch, reducedMotion ? 0 : Math.min(speed * tuning.stretch, tuning.stretchMax) * inHeap, dt);
   u.uStretch.value.set(l.stretchDir.x, l.stretchDir.y, l.stretchDir.z, l.stretch.d);
 
   // Flexion : la lettre plie sous le doigt et sous les lettres qui l'appuient.
@@ -453,7 +458,7 @@ function writhe(l, p, dt) {
 
   const maxBend = 0.6 / l.geometry.userData.depth;
   u.uBendAngle.value = l.phase + k * 0.35 * f[0] + wave(1, 2) * 1.2;
-  u.uBend.value = THREE.MathUtils.clamp(wave(3, 4) * maxBend * amount + l.flex.d, -maxBend, maxBend);
+  u.uBend.value = THREE.MathUtils.clamp(wave(3, 4) * maxBend * amount + l.flex.d * Math.max(engaged, 0), -maxBend, maxBend);
   u.uTwist.value = wave(5, 6) * tuning.twist * amount;
   u.uWave.value.set(l.phase * 2 + k * 0.2, tuning.wave * amount * (0.5 + 0.5 * wave(7, 0)), 5 + f[2] * 3, l.writhePhase * 3);
 }
@@ -517,9 +522,12 @@ function step(dt) {
 
     // Pose : du logo vers le corps simulé dans l'amas (extrapolé quand le
     // ressort dépasse, d'où le rebond).
-    l.mesh.position.copy(l.rest).lerp(l.body.x, p);
-    l.mesh.quaternion.slerpQuaternions(identity, l.body.q, p);
-    l.mesh.scale.setScalar(1 + (tuning.heapScale - 1) * p);
+    // Le rebond ne dépasse pas la place du logo : extrapolée au-delà, la
+    // lettre traversait sa place et s'enfonçait dans ses voisines.
+    const pose = Math.max(p, 0);
+    l.mesh.position.copy(l.rest).lerp(l.body.x, pose);
+    l.mesh.quaternion.slerpQuaternions(identity, l.body.q, pose);
+    l.mesh.scale.setScalar(1 + (tuning.heapScale - 1) * pose);
 
     const u = l.uniforms;
     u.uTime.value = time;

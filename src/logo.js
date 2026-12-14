@@ -80,12 +80,67 @@ function inflate(contours, { step, depth, corner, puff }) {
 
   const box = new THREE.Box2().setFromPoints(flat);
   const interior = [];
+
+  // Bord arrondi : rangées de points parallèles au contour, resserrées vers
+  // le bord où l'arrondi est le plus raide. Posés sur la grille hexagonale,
+  // les points tombaient à des distances irrégulières du bord et les reflets
+  // ondulaient le long des arêtes (métal, plastique).
+  const cell = step * 0.6;
+  const grid = new Map();
+  const near = (x, y, r) => {
+    const cx = Math.floor(x / cell);
+    const cy = Math.floor(y / cell);
+    for (let i = -1; i <= 1; i++) {
+      for (let j = -1; j <= 1; j++) {
+        for (const q of grid.get(`${cx + i},${cy + j}`) ?? []) if (Math.hypot(q.x - x, q.y - y) < r) return true;
+      }
+    }
+    return false;
+  };
+  const put = (x, y) => {
+    const v = new THREE.Vector2(x, y);
+    interior.push(v);
+    const key = `${Math.floor(x / cell)},${Math.floor(y / cell)}`;
+    if (!grid.has(key)) grid.set(key, []);
+    grid.get(key).push(v);
+  };
+  const rings = [0.06, 0.16, 0.3, 0.47, 0.67, 0.88].map((k) => k * corner);
+  for (const contour of boundary) {
+    const n = contour.length;
+    const p0 = contour[0];
+    const p1 = contour[1];
+    const len0 = p0.distanceTo(p1) || 1;
+    // +1 si la matière est à gauche du sens de parcours.
+    const side = inside(
+      (p0.x + p1.x) / 2 - ((p1.y - p0.y) / len0) * 0.5,
+      (p0.y + p1.y) / 2 + ((p1.x - p0.x) / len0) * 0.5,
+      boundary,
+    )
+      ? 1
+      : -1;
+    for (const delta of rings) {
+      for (let k = 0; k < n; k++) {
+        const prev = contour[(k - 1 + n) % n];
+        const next = contour[(k + 1) % n];
+        const tx = next.x - prev.x;
+        const ty = next.y - prev.y;
+        const tl = Math.hypot(tx, ty) || 1;
+        const x = contour[k].x - (ty / tl) * delta * side;
+        const y = contour[k].y + (tx / tl) * delta * side;
+        // Écarte les points qui sortent d'un trait trop fin ou d'un coin
+        // rentrant, et les doublons (rangées qui se rejoignent).
+        if (!inside(x, y, boundary)) continue;
+        if (distToBoundary(x, y, boundary) < delta * 0.85) continue;
+        if (near(x, y, Math.min(step * 0.35, delta * 0.6 + 0.5))) continue;
+        put(x, y);
+      }
+    }
+  }
+  // Grille hexagonale au-delà de l'arrondi.
   const dy = step * 0.866;
   for (let row = 0, y = box.min.y + dy * 0.5; y < box.max.y; y += dy, row++) {
     for (let x = box.min.x + (row % 2 ? step * 0.5 : 0); x < box.max.x; x += step) {
-      if (inside(x, y, boundary) && distToBoundary(x, y, boundary) > step * 0.55) {
-        interior.push(new THREE.Vector2(x, y));
-      }
+      if (inside(x, y, boundary) && distToBoundary(x, y, boundary) > corner * 0.95 && !near(x, y, step * 0.55)) put(x, y);
     }
   }
 
@@ -97,7 +152,7 @@ function inflate(contours, { step, depth, corner, puff }) {
   });
   const tris = new Delaunator(coords).triangles;
 
-  const maxEdge = step * 2.2;
+  const maxEdge = step * 3.5;
   const kept = [];
   for (let t = 0; t < tris.length; t += 3) {
     const a = all[tris[t]];

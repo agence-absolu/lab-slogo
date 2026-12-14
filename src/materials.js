@@ -49,6 +49,11 @@ varying vec3 vRestN;
 varying vec2 vLogo;
 varying float vShell;
 
+float slogoSinc(float x) {
+  float x2 = x * x;
+  return abs(x) < 0.15 ? 1.0 - x2 / 6.0 + x2 * x2 / 120.0 : sin(x) / x;
+}
+
 vec3 slogoDeform(vec3 p) {
   vec2 dir = vec2(cos(uBendAngle), sin(uBendAngle));
   vec2 perp = vec2(-dir.y, dir.x);
@@ -65,15 +70,18 @@ vec3 slogoDeform(vec3 p) {
   float v2 = v * c - z * s;
   float z2 = v * s + z * c;
   // Enroulement : la bande se courbe autour d'un axe parallèle à perp.
-  float u3 = u;
-  float z3 = z2;
-  if (abs(uBend) > 1e-4) {
-    float R = 1.0 / uBend;
-    float r = R - z2;
-    float ph = u * uBend;
-    u3 = r * sin(ph);
-    z3 = R - r * cos(ph);
-  }
+  // Forme stable : R − r·cos et r·sin soustrayaient deux nombres immenses
+  // quand la courbure tendait vers zéro (R = 1/courbure), et le bruit de
+  // calcul martelait la surface des lettres au retour au logo.
+  // sin(ph)/courbure et 2·sin²(ph/2)/courbure valent ~u et ~0 sans perte.
+  // Pour les petits angles, sin(x)/x en série : le sin approché du GPU, divisé
+  // par un petit angle, laissait encore un léger bruit.
+  float ph = u * uBend;
+  float sinc = slogoSinc(ph);
+  float h = 0.5 * ph;
+  float sh = slogoSinc(h);
+  float u3 = u * sinc - z2 * sin(ph);
+  float z3 = 0.5 * u * ph * sh * sh + z2 * cos(ph);
   return vec3(dir * u3 + perp * v2, z3);
 }
 

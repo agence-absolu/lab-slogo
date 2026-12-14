@@ -23,14 +23,13 @@ export function deform(out, p, u) {
   const ta = twist * uu;
   const v2 = v * Math.cos(ta) - pz * Math.sin(ta);
   const z2 = v * Math.sin(ta) + pz * Math.cos(ta);
-  let u3 = uu;
-  let z3 = z2;
-  if (Math.abs(bend) > 1e-4) {
-    const R = 1 / bend;
-    const r = R - z2;
-    u3 = r * Math.sin(uu * bend);
-    z3 = R - r * Math.cos(uu * bend);
-  }
+  // Forme stable, comme dans le shader (pas de 1/courbure).
+  const ph = uu * bend;
+  const sinc = Math.abs(ph) > 1e-4 ? Math.sin(ph) / ph : 1;
+  const h = 0.5 * ph;
+  const sh = Math.abs(h) > 1e-4 ? Math.sin(h) / h : 1;
+  const u3 = uu * sinc - z2 * Math.sin(ph);
+  const z3 = 0.5 * uu * ph * sh * sh + z2 * Math.cos(ph);
   out.set(dx * u3 - dy * v2, dy * u3 + dx * v2, z3);
   // Étirement / écrasement, comme slogoSoft : la physique voit la lettre
   // telle qu'elle est dessinée.
