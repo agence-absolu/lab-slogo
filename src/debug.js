@@ -54,6 +54,9 @@ export function createDebug({ letters, tuning, shape, rebuildShape, setLetterMat
   anim.add(tuning, 'tangleDamping', 0.5, 25, 0.1).name('Enroulement : amorti');
   anim.add(tuning, 'untangleStiffness', 5, 150, 1).name('Dénouement : raideur');
   anim.add(tuning, 'untangleDamping', 0.5, 25, 0.1).name('Dénouement : amorti');
+  anim.add(tuning, 'laneDepth', 0, 0.8, 0.01).name('Trajet : écart en profondeur');
+  anim.add(tuning, 'laneStiffness', 0, 400, 1).name('Trajet : raideur de l’écart');
+  anim.add(tuning, 'homeStiffness', 10, 200, 1).name('Retour : ressort vers la place du logo');
   anim.add(tuning, 'stagger', 0, 0.4, 0.005).name('Décalage entre lettres');
   anim.add(tuning, 'jiggle', 0, 0.03, 0.0005).name('Gigue');
   anim.add(tuning, 'follow', 0, 0.5, 0.01).name('Suivi du curseur');

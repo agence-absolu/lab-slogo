@@ -112,6 +112,9 @@ const arm = new THREE.Vector3();
 const velA = new THREE.Vector3();
 const velB = new THREE.Vector3();
 const dq = new THREE.Quaternion();
+const qTarget = new THREE.Quaternion();
+const qInv = new THREE.Quaternion();
+const qIdentity = new THREE.Quaternion();
 const pairNormal = new THREE.Vector3();
 
 export class Heap {
@@ -130,6 +133,13 @@ export class Heap {
         radius: 0,
       };
       l.extra = 0; // poils : volume en plus
+      // Avancement vers l'amas (0 = place du logo, 1 = amas) et taille du
+      // corps : fixés à chaque image par main.js.
+      l.heap = 0;
+      l.index = letters.indexOf(l);
+      l.scale = 1;
+      // Orientation de la lettre dans l'amas, rejointe pendant la formation.
+      l.tangledQ = new THREE.Quaternion().setFromEuler(l.tangled.rotation);
       // Contact avec chacune des autres lettres (indice = lettre), en monde :
       // point moyen, direction d'appui (vers la lettre), profondeur maximale.
       l.contacts = letters.map(() => ({ point: new THREE.Vector3(), normal: new THREE.Vector3(), depth: 0, weight: 0 }));
@@ -139,16 +149,15 @@ export class Heap {
     // État de chaque paire : temps passé imbriquées, temps de libération restant.
     this.pairs = new Map();
     this.time = 0;
-    this.scale = 1;
     this.reset();
   }
 
-  /** Remet l'amas dans sa pose de départ, sans vitesse. */
+  /** Remet chaque lettre à sa place dans le logo, sans vitesse. */
   reset() {
     for (const l of this.letters) {
       const b = l.body;
-      b.x.copy(l.tangled.position);
-      b.q.setFromEuler(l.tangled.rotation);
+      b.x.copy(l.rest);
+      b.q.identity();
       b.v.set(0, 0, 0);
       b.w.set(0, 0, 0);
       for (const c of l.contacts) c.weight = 0;
@@ -168,16 +177,15 @@ export class Heap {
     const b = l.body;
     const u = l.uniforms;
     let radius = 0;
-    l.scale = this.scale;
     // Boîte englobante en monde (sphères comprises), pour le tri des contacts.
     const box = (l.box ??= new THREE.Box3());
     box.makeEmpty();
     l.proxies.forEach((pr, i) => {
       const w = deform(l.world[i], pr.p, u)
-        .multiplyScalar(this.scale)
+        .multiplyScalar(l.scale)
         .applyQuaternion(b.q)
         .add(b.x);
-      const r = (pr.r + l.extra) * this.scale;
+      const r = (pr.r + l.extra) * l.scale;
       radius = Math.max(radius, w.distanceTo(b.x) + r);
       box.min.set(Math.min(box.min.x, w.x - r), Math.min(box.min.y, w.y - r), Math.min(box.min.z, w.z - r));
       box.max.set(Math.max(box.max.x, w.x + r), Math.max(box.max.y, w.y + r), Math.max(box.max.z, w.z + r));
@@ -188,10 +196,10 @@ export class Heap {
   /** Indices des sphères de `l` qui touchent la boîte `box` ; renvoie leur nombre. */
   inside(l, box, out) {
     let n = 0;
-    const grow = l.extra * this.scale;
+    const grow = l.extra * l.scale;
     for (let i = 0; i < l.world.length; i++) {
       const w = l.world[i];
-      const r = l.proxies[i].r * this.scale + grow;
+      const r = l.proxies[i].r * l.scale + grow;
       if (w.x + r < box.min.x || w.x - r > box.max.x || w.y + r < box.min.y || w.y - r > box.max.y || w.z + r < box.min.z || w.z - r > box.max.z) continue;
       out[n++] = i;
     }
@@ -233,6 +241,46 @@ export class Heap {
         const b = l.body;
         b.f.set(0, 0, 0);
         b.t.set(0, 0, 0);
+        const heap = l.heap;
+        const home = 1 - heap;
+        // Place dans le logo : un ressort (amorti critique) qui cède aux
+        // forces de l'amas pendant la formation et reprend la main au
+        // retour. Le trajet est simulé, collisions comprises : les lettres
+        // ne se traversent plus en partant ou en revenant.
+        if (home > 0) {
+          const k = t.homeStiffness * home;
+          const c = 2 * Math.sqrt(t.homeStiffness) * home;
+          tmp.subVectors(l.rest, b.x);
+          b.f.addScaledVector(tmp, k).addScaledVector(b.v, -c);
+        }
+        // Couloirs : pendant le trajet, les lettres voisines dans le logo
+        // s'écartent en profondeur, l'une vers l'avant, l'autre vers
+        // l'arrière, et se croisent sans se traverser. Les collisions seules
+        // n'y suffisaient pas : lancées l'une dans l'autre, deux lettres
+        // s'imbriquaient au point que les appuis s'annulaient.
+        const travel = Math.sin(Math.PI * heap);
+        if (travel > 0) {
+          const lane = (l.index % 2 ? -1 : 1) * t.laneDepth;
+          b.f.z += (t.laneStiffness * (lane - b.x.z) - 2 * Math.sqrt(t.laneStiffness) * b.v.z) * travel;
+        }
+        // Orientation : vers celle de l'amas pendant la formation, vers le
+        // logo au retour ; le ressort s'efface dans l'amas, où la lettre
+        // tourne librement.
+        {
+          dq.copy(t.forming ? qTarget.slerpQuaternions(qIdentity, l.tangledQ, heap) : qIdentity);
+          dq.multiply(qInv.copy(b.q).invert()); // rotation qui mène de b.q à la cible
+          if (dq.w < 0) dq.set(-dq.x, -dq.y, -dq.z, -dq.w);
+          const angle = 2 * Math.acos(Math.min(1, dq.w));
+          const strength = t.forming ? home : Math.max(home, 0.15);
+          if (angle > 1e-4 && strength > 0) {
+            const s2 = Math.sqrt(1 - dq.w * dq.w) || 1;
+            const kr = t.homeStiffness * inertia * strength;
+            b.t.x += (dq.x / s2) * angle * kr;
+            b.t.y += (dq.y / s2) * angle * kr;
+            b.t.z += (dq.z / s2) * angle * kr;
+            b.t.addScaledVector(b.w, -2 * Math.sqrt(t.homeStiffness) * inertia * strength);
+          }
+        }
         // Attraction vers la place de la lettre dans l'amas, plus raide en
         // profondeur pour qu'il reste face à la caméra. Les places tournent
         // lentement : les lettres glissent les unes contre les autres et
@@ -245,29 +293,29 @@ export class Heap {
           tmp2.z * Math.cos(a * 0.7),
         );
         tmp.add(this.center).sub(b.x);
-        b.f.x += tmp.x * t.gather;
-        b.f.y += tmp.y * t.gather;
-        b.f.z += tmp.z * t.gather * 2.5;
+        b.f.x += tmp.x * t.gather * heap;
+        b.f.y += tmp.y * t.gather * heap;
+        b.f.z += tmp.z * t.gather * 2.5 * heap;
         // Gravité vers le centre : force constante (qui s'adoucit tout près
         // du centre), comme dans Squish. Elle tasse l'amas.
         tmp.subVectors(this.center, b.x);
         tmp.z *= 1.5;
         const dist = tmp.length();
-        if (dist > 1e-4) b.f.addScaledVector(tmp, (t.gravity * Math.min(dist / 0.25, 1)) / dist);
+        if (dist > 1e-4) b.f.addScaledVector(tmp, (t.gravity * heap * Math.min(dist / 0.25, 1)) / dist);
         // Laisse : au-delà d'un rayon, un ressort raide ramène la lettre et
         // freine sa fuite. Comme dans Squish, on ne peut pas l'arracher de
         // l'amas, seulement la bousculer.
         tmp.subVectors(b.x, this.center);
         const reach = tmp.length();
-        const leash = t.leash * this.scale;
-        if (reach > leash) {
+        const leash = t.leash * t.heapScale;
+        if (reach > leash && heap > 0.98) {
           tmp.divideScalar(reach);
           const out = b.v.dot(tmp);
           b.f.addScaledVector(tmp, -(reach - leash) * t.leashStiffness - Math.max(out, 0) * t.leashDamping);
         }
         // Brassage lent, pour que l'amas vive sans curseur.
-        b.t.x += Math.sin(this.time * 0.6 + l.phase) * t.churn;
-        b.t.y += Math.cos(this.time * 0.45 + l.phase * 1.7) * t.churn;
+        b.t.x += Math.sin(this.time * 0.6 + l.phase) * t.churn * heap;
+        b.t.y += Math.cos(this.time * 0.45 + l.phase * 1.7) * t.churn * heap;
       }
 
       // Contacts entre lettres. Au dernier sous-pas, on les relève pour les
@@ -346,10 +394,10 @@ export class Heap {
           for (let ai = 0; ai < inA; ai++) {
             const a = candA[ai];
             const pa = A.world[a];
-            const ra = (A.proxies[a].r + A.extra) * this.scale;
+            const ra = (A.proxies[a].r + A.extra) * A.scale;
             for (let ki = 0; ki < inB; ki++) {
               const k = candB[ki];
-              const rr = ra + (B.proxies[k].r + B.extra) * this.scale;
+              const rr = ra + (B.proxies[k].r + B.extra) * B.scale;
               const d2 = pa.distanceToSquared(B.world[k]);
               if (d2 >= rr * rr || d2 < 1e-10 || hits >= hitA.length) continue;
               hitA[hits] = a;
@@ -368,7 +416,7 @@ export class Heap {
               const k = hitB[h];
               const pa = A.world[a];
               const pb = B.world[k];
-              const rr = (A.proxies[a].r + A.extra + B.proxies[k].r + B.extra) * this.scale;
+              const rr = (A.proxies[a].r + A.extra) * A.scale + (B.proxies[k].r + B.extra) * B.scale;
               const d = Math.sqrt(pa.distanceToSquared(pb));
               const n = tmp.subVectors(pa, pb).divideScalar(d);
               const mid = tmp2.addVectors(pa, pb).multiplyScalar(0.5);
@@ -427,7 +475,7 @@ export class Heap {
             const p = l.world[i];
             const along = tmp.subVectors(p, cursor.origin).dot(cursor.dir);
             const d = tmp.copy(cursor.origin).addScaledVector(cursor.dir, along).distanceTo(p);
-            if (d < cursor.radius + (l.proxies[i].r + l.extra) * this.scale && hits < hitA.length) hitA[hits++] = i;
+            if (d < cursor.radius + (l.proxies[i].r + l.extra) * l.scale && hits < hitA.length) hitA[hits++] = i;
           }
           const share = Math.min(1, t.cursorPoints / Math.max(hits, 1));
           for (let k = 0; k < hits; k++) {
@@ -436,7 +484,7 @@ export class Heap {
             const along = tmp.subVectors(p, cursor.origin).dot(cursor.dir);
             const off = tmp.copy(cursor.origin).addScaledVector(cursor.dir, along).sub(p).negate();
             const d = off.length();
-            const reach = cursor.radius + (l.proxies[i].r + l.extra) * this.scale;
+            const reach = cursor.radius + (l.proxies[i].r + l.extra) * l.scale;
             if (d >= reach || d < 1e-6) continue;
             const fall = (1 - d / reach) * share;
             force.copy(off).divideScalar(d).multiplyScalar(t.push * fall * motion);
@@ -456,8 +504,8 @@ export class Heap {
         b.x.addScaledVector(b.v, h);
         // Butée : la laisse ne s'étire pas au-delà de 30 %.
         tmp.subVectors(b.x, this.center);
-        const limit = t.leash * this.scale * 1.3;
-        if (tmp.length() > limit) {
+        const limit = t.leash * t.heapScale * 1.3;
+        if (l.heap > 0.98 && tmp.length() > limit) {
           tmp.setLength(limit);
           b.x.copy(this.center).add(tmp);
           const out = b.v.dot(tmp.normalize());

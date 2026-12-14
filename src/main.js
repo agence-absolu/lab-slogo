@@ -224,6 +224,11 @@ const tuning = {
   untangleStiffness: 55,
   untangleDamping: 10, // retour presque sans rebond
   stagger: 0.09,
+  laneDepth: 0.35, // écart en profondeur entre lettres voisines pendant le trajet
+  laneStiffness: 150,
+  growDistance: 0.6, // distance à sa place à partir de laquelle la lettre a sa taille d'amas
+  growTime: 0.6, // durée minimale de la croissance (s), et de la fin de croissance sur place
+  homeStiffness: 70, // ressort qui ramène chaque lettre à sa place dans le logo, au retour
   jiggle: 0, // ondulation de surface au dénouement : ses ondes serrées froissaient les lettres
   follow: 0.12,
   sway: 1,
@@ -290,8 +295,6 @@ function updatePointer(e) {
 function setTangled(on) {
   if (on === tangled) return;
   tangled = on;
-  // Amas complètement défait : on repart de la pose de départ.
-  if (on && letters.every((l) => Math.abs(l.p) < 0.05)) physics.reset();
   // Les lettres proches du curseur partent les premières.
   const maxD = Math.max(...letters.map((l) => Math.abs(l.rest.x - pointerWorld.x)));
   for (const l of letters) {
@@ -478,7 +481,6 @@ function rebuildShape() {
 
 const cursor = { origin: new THREE.Vector3(), dir: new THREE.Vector3(), velocity: new THREE.Vector3(), active: false, radius: 0.2 };
 const lastPointer = new THREE.Vector3();
-const identity = new THREE.Quaternion();
 
 function step(dt) {
   time += dt;
@@ -494,15 +496,42 @@ function step(dt) {
   cursor.active = tangled && !reducedMotion;
   cursor.radius = tuning.cursorRadius;
 
-  if (tangled || letters.some((l) => Math.abs(l.p) > 0.01 || Math.abs(l.v) > 0.01)) {
+  // Les corps sont simulés pendant tout le trajet, du logo à l'amas et
+  // retour : collisions comprises, les lettres ne se traversent plus.
+  // L'avancement de chaque lettre dose les forces de l'amas contre le
+  // ressort qui la ramène à sa place, et sa taille.
+  for (const l of letters) {
+    l.heap = Math.min(Math.max(l.p, 0), 1);
+    // La lettre ne grossit qu'en quittant sa place : à pleine taille dès le
+    // départ, elle débordait sur ses voisines encore côte à côte, et les
+    // deux s'imbriquaient trop pour se repousser. Une lettre dont la place
+    // dans l'amas est proche de celle du logo finit de grossir sur place.
+    const away = Math.min(l.body.x.distanceTo(l.rest) / tuning.growDistance, 1);
+    l.grow = physics.resting ? 0 : Math.min(1, Math.max(l.grow ?? 0, away) + (l.heap > 0.9 ? dt / tuning.growTime : 0));
+    const target = 1 + (tuning.heapScale - 1) * l.heap * l.grow;
+    const rate = ((tuning.heapScale - 1) / tuning.growTime) * dt;
+    l.scale += Math.min(Math.max(target - l.scale, -rate), rate);
+  }
+  const settled =
+    !tangled &&
+    letters.every(
+      (l) =>
+        Math.abs(l.p) < 0.01 &&
+        Math.abs(l.v) < 0.01 &&
+        l.body.x.distanceToSquared(l.rest) < 1e-6 &&
+        l.body.v.lengthSq() < 1e-4 &&
+        l.body.w.lengthSq() < 1e-4 &&
+        Math.abs(l.body.q.w) > 0.99999,
+    );
+  if (settled) {
+    // Revenu au logo : on pose les corps exactement à leur place.
+    if (!physics.resting) physics.reset();
+    physics.resting = true;
+  } else {
+    physics.resting = false;
     physics.center.set(pointerWorld.x * tuning.follow, pointerWorld.y * tuning.follow, 0);
     if (!tangled) physics.center.set(0, 0, 0);
-    // L'échelle des corps suit la formation : à pleine taille dès le départ,
-    // les lettres encore côte à côte se chevauchaient et se repoussaient
-    // violemment (le A et le s tremblaient).
-    const grow = Math.min(1, Math.max(0, letters.reduce((s, l) => s + l.p, 0) / letters.length));
-    physics.scale = 1 + (tuning.heapScale - 1) * grow;
-    physics.step(dt, cursor, { ...tuning, churn: reducedMotion ? 0 : tuning.churn * tuning.sway });
+    physics.step(dt, cursor, { ...tuning, forming: tangled, churn: reducedMotion ? 0 : tuning.churn * tuning.sway });
   }
 
   for (const l of letters) {
@@ -521,14 +550,10 @@ function step(dt) {
     }
     const p = l.p;
 
-    // Pose : du logo vers le corps simulé dans l'amas (extrapolé quand le
-    // ressort dépasse, d'où le rebond).
-    // Le rebond ne dépasse pas la place du logo : extrapolée au-delà, la
-    // lettre traversait sa place et s'enfonçait dans ses voisines.
-    const pose = Math.max(p, 0);
-    l.mesh.position.copy(l.rest).lerp(l.body.x, pose);
-    l.mesh.quaternion.slerpQuaternions(identity, l.body.q, pose);
-    l.mesh.scale.setScalar(1 + (tuning.heapScale - 1) * pose);
+    // Pose : celle du corps simulé, logo compris.
+    l.mesh.position.copy(l.body.x);
+    l.mesh.quaternion.copy(l.body.q);
+    l.mesh.scale.setScalar(l.scale);
 
     const u = l.uniforms;
     u.uTime.value = time;
