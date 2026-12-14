@@ -34,14 +34,12 @@ uniform float uShells;
 uniform float uFurLen;
 uniform vec3 uDrift;
 // Mollesse : bosses de contact (point local + rayon, direction × profondeur)
-// et pression du curseur (rayon local, direction du rayon, rayon, profondeur).
+// et traînée du curseur (point d'appui + rayon, déplacement).
 #define SLOGO_DENTS 6
 uniform vec4 uDent[SLOGO_DENTS];
 uniform vec3 uDentN[SLOGO_DENTS];
-uniform vec3 uRayO;
-uniform vec3 uRayD;
-uniform vec2 uPoke;
-uniform vec3 uDrag;    // entraînement par le curseur (local)
+uniform vec4 uSmearAt; // point d'appui du curseur (xyz local), rayon (w)
+uniform vec3 uSmear;   // déplacement de la matière sous le curseur (local)
 uniform vec4 uStretch; // étirement : direction (xyz), quantité (w, négatif = écrasement)
 attribute vec2 aLogo;
 varying vec3 vRest;
@@ -86,22 +84,16 @@ vec3 slogoDeform(vec3 p) {
 }
 
 // Après l'enroulement : la matière cède là où une autre lettre appuie, et
-// sous le curseur, qui enfonce la surface dans l'axe du regard.
+// suit le geste du curseur.
 vec3 slogoSoft(vec3 p) {
   for (int i = 0; i < SLOGO_DENTS; i++) {
     float w = 1.0 - smoothstep(0.0, uDent[i].w, length(p - uDent[i].xyz));
     p += uDentN[i] * w * w * w; // profil doux : pas de méplat à arête vive
   }
-  // Curseur : creux dans l'axe du regard, bourrelet autour, et la matière
-  // entraînée dans le sens du geste.
-  vec3 rel = p - uRayO;
-  vec3 off = rel - uRayD * dot(rel, uRayD);
-  float d = length(off);
-  float w = 1.0 - smoothstep(0.0, uPoke.x, d);
-  float core = w * w * (3.0 - 2.0 * w);
-  p += uRayD * uPoke.y * core;
-  p += off / max(d, 1e-4) * uPoke.y * 0.3 * w * (1.0 - w) * 4.0 * step(0.0, uPoke.y);
-  p += uDrag * core;
+  // Curseur : la matière autour du point d'appui suit le geste, en cloche
+  // douce (pas de pli à la limite de la zone).
+  float w = 1.0 - smoothstep(0.0, uSmearAt.w, length(p - uSmearAt.xyz));
+  p += uSmear * (w * w * (3.0 - 2.0 * w));
   // Écrasement / étirement à volume à peu près constant.
   float s = uStretch.w;
   if (abs(s) > 1e-4) {
@@ -497,10 +489,8 @@ export function letterUniforms() {
     uDrift: { value: new THREE.Vector3() },
     uDent: { value: Array.from({ length: 6 }, () => new THREE.Vector4(0, 0, 0, 1)) },
     uDentN: { value: Array.from({ length: 6 }, () => new THREE.Vector3()) },
-    uRayO: { value: new THREE.Vector3(0, 0, 100) },
-    uRayD: { value: new THREE.Vector3(0, 0, -1) },
-    uPoke: { value: new THREE.Vector2(0.2, 0) },
-    uDrag: { value: new THREE.Vector3() },
+    uSmearAt: { value: new THREE.Vector4(0, 0, 0, 0.5) },
+    uSmear: { value: new THREE.Vector3() },
     uStretch: { value: new THREE.Vector4(1, 0, 0, 0) },
   };
 }

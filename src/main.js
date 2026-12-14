@@ -114,7 +114,12 @@ for (const l of letters) {
   l.drift = new THREE.Vector3();
   // Ressorts de la mollesse : une bosse par autre lettre, plus la pression du curseur.
   l.dents = letters.map(() => ({ d: 0, v: 0 }));
-  l.poke = { d: 0, v: 0 };
+  // Traînée du curseur : déplacement local de la matière sous le geste et
+  // sa vitesse, point d'appui local.
+  l.smear = new THREE.Vector3();
+  l.smearV = new THREE.Vector3();
+  l.smearTarget = new THREE.Vector3();
+  l.smearAt = null;
   l.stretch = { d: 0, v: 0 };
   l.stretchDir = new THREE.Vector3(1, 0, 0);
   l.flex = { d: 0, v: 0 };
@@ -268,10 +273,14 @@ const tuning = {
   // Préréglage « pâte molle, sans rebond »
   squish: 1.2, // part de l'enfoncement rendue en bosse
   dentRadius: 0.45,
-  pokeDepth: 0.2,
-  pokeRadius: 0.38,
-  pokeRest: 0.25, // part du creux qui reste sous un curseur immobile : le creux naît surtout du geste
-  pokeDrag: 0.09, // entraînement de la matière par le geste
+  // Curseur, comme dans Squish : pas de creux, la matière est entraînée
+  // selon la vitesse du geste, puis revient vite avec une petite ondulation.
+  touchRadius: 0.38, // distance du curseur à la lettre où la matière commence à suivre
+  smear: 0.09, // déplacement de la matière par unité de vitesse du curseur
+  smearMax: 0.14, // déplacement maxi
+  smearRadius: 0.55, // étendue de la zone entraînée
+  smearStiffness: 170, // retour de la matière : ≈ 2 oscillations par seconde
+  smearDamping: 7, // amorti faible : une petite ondulation, pas de tremblement
   stretch: 0.12, // étirement selon la vitesse
   stretchMax: 0.35,
   flex: 2.5, // flexion sous la pression
@@ -398,32 +407,55 @@ function soften(l, dt) {
     u.uDentN.value[j].setLength(Math.max(dent.d, -0.02) / s);
   });
 
-  // Curseur : la lettre la plus proche du rayon s'enfonce sous lui.
+  // Curseur : la sphère de la lettre la plus proche du rayon donne la
+  // distance et le point d'appui.
   let near = Infinity;
+  let nearest = -1;
   if (!reducedMotion && pointerInside) {
-    for (const pr of l.proxies) {
+    l.proxies.forEach((pr, i) => {
       deform(proxyW, pr.p, u).applyMatrix4(l.mesh.matrixWorld);
-      near = Math.min(near, raycaster.ray.distanceToPoint(proxyW) - (pr.r + l.extra) * s);
-    }
+      const d = raycaster.ray.distanceToPoint(proxyW) - (pr.r + l.extra) * s;
+      if (d < near) {
+        near = d;
+        nearest = i;
+      }
+    });
   }
-  const raw = near < tuning.pokeRadius * 0.5 ? 1 - Math.max(near, 0) / (tuning.pokeRadius * 0.5) : 0;
-  // Cible lissée : sans ça, le creux sautillait quand la sphère la plus
-  // proche du curseur changeait.
+  const raw = near < tuning.touchRadius * 0.5 ? 1 - Math.max(near, 0) / (tuning.touchRadius * 0.5) : 0;
+  // Contact lissé : la sphère la plus proche change d'une image à l'autre.
   l.press = (l.press ?? 0) + (raw - (l.press ?? 0)) * Math.min(dt * 10, 1);
   const press = l.press;
-  // Le creux suit le geste : il se forme quand le curseur passe ou appuie
-  // en bougeant, et la matière se reforme dès qu'il s'arrête.
-  const motion = Math.min(cursor.velocity.length() / tuning.pushSpeed, 1);
-  // Seulement dans l'amas : sur le logo au repos, le creux suivait le
-  // curseur qui passait sous les lettres et les faisait onduler.
-  spring(l.poke, press * engaged * tuning.pokeDepth * (tuning.pokeRest + (1 - tuning.pokeRest) * motion), dt);
-  u.uRayO.value.copy(raycaster.ray.origin).applyMatrix4(invMatrix);
-  u.uRayD.value.copy(raycaster.ray.direction).transformDirection(invMatrix);
-  u.uPoke.value.set(tuning.pokeRadius / s, l.poke.d / s);
-
-  // Le geste entraîne la matière sous le curseur.
-  tmpV.copy(cursor.velocity).multiplyScalar(tuning.pokeDrag * press * engaged).clampLength(0, 0.12).applyQuaternion(invQ);
-  u.uDrag.value.lerp(tmpV.divideScalar(s), 0.25);
+  // Point d'appui, dans le repère de la lettre : il glisse avec le curseur
+  // au lieu de sauter d'une sphère à l'autre.
+  if (nearest >= 0 && raw > 0) {
+    deform(proxyW, l.proxies[nearest].p, u);
+    if (!l.smearAt || l.smear.lengthSq() < 1e-6) l.smearAt = proxyW.clone();
+    else l.smearAt.lerp(proxyW, Math.min(dt * 12, 1));
+  }
+  // Traînée façon Squish : la matière suit la vitesse du curseur, sans
+  // creux. Elle revient dès que le geste s'arrête ou s'éloigne, par un
+  // ressort peu amorti : une petite ondulation, puis plus rien. Cible
+  // lissée : la vitesse du curseur est bruitée d'un événement à l'autre.
+  tmpV
+    .copy(cursor.velocity)
+    .multiplyScalar(tuning.smear * press * engaged)
+    .clampLength(0, tuning.smearMax)
+    .applyQuaternion(invQ)
+    .divideScalar(s);
+  l.smearTarget.lerp(tmpV, Math.min(dt * 14, 1));
+  {
+    const k = tuning.smearStiffness;
+    const c = reducedMotion ? 2 * Math.sqrt(k) : tuning.smearDamping;
+    const h = Math.min(dt, 0.05) / 3;
+    for (let i = 0; i < 3; i++) {
+      l.smearV.x += (k * (l.smearTarget.x - l.smear.x) - c * l.smearV.x) * h;
+      l.smearV.y += (k * (l.smearTarget.y - l.smear.y) - c * l.smearV.y) * h;
+      l.smearV.z += (k * (l.smearTarget.z - l.smear.z) - c * l.smearV.z) * h;
+      l.smear.addScaledVector(l.smearV, h);
+    }
+  }
+  if (l.smearAt) u.uSmearAt.value.set(l.smearAt.x, l.smearAt.y, l.smearAt.z, tuning.smearRadius / s);
+  u.uSmear.value.copy(l.smear);
 
   // Étirement dans le sens du mouvement ; le ressort, en dépassant, écrase
   // la lettre quand elle s'arrête : c'est la gelée.
@@ -436,7 +468,7 @@ function soften(l, dt) {
   u.uStretch.value.set(l.stretchDir.x, l.stretchDir.y, l.stretchDir.z, l.stretch.d);
 
   // Flexion : la lettre plie sous le doigt et sous les lettres qui l'appuient.
-  const pressure = press + l.dents.reduce((sum, d) => sum + Math.max(d.d, 0), 0) * 6;
+  const pressure = (l.smear.length() * s) / tuning.smearMax + l.dents.reduce((sum, d) => sum + Math.max(d.d, 0), 0) * 6;
   spring(l.flex, reducedMotion ? 0 : Math.min(pressure, 1.5) * tuning.flex * l.flexSign, dt);
 }
 
@@ -451,9 +483,9 @@ function writhe(l, p, dt) {
   const k = time * tuning.writheSpeed;
   const wave = (i, j) => 0.6 * Math.sin(k * f[i] + l.phase * (i + 1)) + 0.4 * Math.sin(k * f[j] * 1.7 + l.phase * (j + 2));
   const engaged = reducedMotion ? 0 : p;
-  // Agitation : vitesse, pression du curseur, contacts.
+  // Agitation : vitesse, traînée du curseur, contacts.
   const agitation = Math.min(
-    l.velocity.length() * 0.4 + Math.max(l.poke.d, 0) * 6 + l.dents.reduce((s, d) => s + Math.max(d.d, 0), 0) * 4,
+    l.velocity.length() * 0.4 + l.smear.length() * l.mesh.scale.x * 6 + l.dents.reduce((s, d) => s + Math.max(d.d, 0), 0) * 4,
     1,
   );
   l.agitation = (l.agitation ?? 0) + (agitation - (l.agitation ?? 0)) * Math.min(dt * 3, 1);

@@ -94,10 +94,12 @@ export function createDebug({ letters, tuning, shape, rebuildShape, setLetterMat
   phys.add(tuning, 'cursorPoints', 1, 60, 1).name('Curseur : sphères comptées');
   phys.add(tuning, 'squish', 0, 2, 0.05).name('Mollesse : bosses de contact');
   phys.add(tuning, 'dentRadius', 0.05, 0.8, 0.01).name('Mollesse : rayon des bosses');
-  phys.add(tuning, 'pokeDepth', 0, 0.25, 0.005).name('Mollesse : pression du curseur');
-  phys.add(tuning, 'pokeRadius', 0.05, 0.8, 0.01).name('Mollesse : rayon du curseur');
-  phys.add(tuning, 'pokeDrag', 0, 0.2, 0.005).name('Mollesse : entraînement du geste');
-  phys.add(tuning, 'pokeRest', 0, 1, 0.01).name('Mollesse : creux sous un curseur immobile');
+  phys.add(tuning, 'touchRadius', 0.05, 0.8, 0.01).name('Traînée : portée du curseur');
+  phys.add(tuning, 'smear', 0, 0.3, 0.005).name('Traînée : selon la vitesse du geste');
+  phys.add(tuning, 'smearMax', 0, 0.4, 0.005).name('Traînée : déplacement maxi');
+  phys.add(tuning, 'smearRadius', 0.1, 1.2, 0.01).name('Traînée : étendue');
+  phys.add(tuning, 'smearStiffness', 20, 600, 5).name('Traînée : raideur du retour');
+  phys.add(tuning, 'smearDamping', 0.5, 40, 0.5).name('Traînée : amorti (ondulation)');
   phys.add(tuning, 'stretch', 0, 0.5, 0.005).name('Mollesse : étirement (vitesse)');
   phys.add(tuning, 'stretchMax', 0, 0.8, 0.01).name('Mollesse : étirement maxi');
   phys.add(tuning, 'flex', 0, 5, 0.05).name('Mollesse : flexion');
