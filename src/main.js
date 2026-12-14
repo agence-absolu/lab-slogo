@@ -276,9 +276,9 @@ const tuning = {
   // Curseur, comme dans Squish : pas de creux, la matière est entraînée
   // selon la vitesse du geste, puis revient vite avec une petite ondulation.
   touchRadius: 0.38, // distance du curseur à la lettre où la matière commence à suivre
-  smear: 0.09, // déplacement de la matière par unité de vitesse du curseur
-  smearMax: 0.14, // déplacement maxi
-  smearRadius: 0.55, // étendue de la zone entraînée
+  smear: 0.13, // déplacement de la matière par unité de vitesse du curseur
+  smearMax: 0.22, // déplacement maxi
+  smearRadius: 0.8, // étendue de la zone entraînée : large, la lettre ploie au lieu de se creuser
   smearStiffness: 170, // retour de la matière : ≈ 2 oscillations par seconde
   smearDamping: 7, // amorti faible : une petite ondulation, pas de tremblement
   stretch: 0.12, // étirement selon la vitesse
