@@ -225,6 +225,8 @@ export function buildLetters({ step = 7, depth = 46, corner = 22, puff = 7 } = {
     geometry.computeVertexNormals();
     geometry.userData.samples = samples.map((s) => ({ x: (s.x - c.x) * SCALE, y: (s.y - c.y) * SCALE, d: s.d * SCALE }));
     geometry.userData.depth = depth * SCALE;
+    geometry.userData.corner = corner * SCALE;
+    geometry.userData.puff = puff * SCALE;
     const size = l.box.getSize(new THREE.Vector2()).multiplyScalar(SCALE);
     return {
       index: i,

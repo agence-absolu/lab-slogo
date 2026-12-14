@@ -124,8 +124,13 @@ for (const l of letters) {
 function spring(s, target, dt) {
   const k = tuning.softStiffness;
   const c = reducedMotion ? 2 * Math.sqrt(k) : tuning.softDamping;
-  s.v += (k * (target - s.d) - c * s.v) * dt;
-  s.d += s.v * dt;
+  // Sous-pas : la matière est raide (retour rapide), un seul pas
+  // d'Euler par image deviendrait instable.
+  const h = Math.min(dt, 0.05) / 3;
+  for (let i = 0; i < 3; i++) {
+    s.v += (k * (target - s.d) - c * s.v) * h;
+    s.d += s.v * h;
+  }
 }
 
 const physics = new Heap(letters);
@@ -218,26 +223,34 @@ const tuning = {
   untangleStiffness: 55,
   untangleDamping: 7.5,
   stagger: 0.09,
-  jiggle: 0.006,
+  jiggle: 0, // ondulation de surface au dénouement : ses ondes serrées froissaient les lettres
   follow: 0.12,
   sway: 1,
   // Physique de l'amas
   // Déformation libre
-  writhe: 0.75,
-  writheSpeed: 0.9,
-  twist: 2.2,
+  writhe: 0.5,
+  writheSpeed: 0.6,
+  twist: 1.3,
   wave: 0.05,
   heapScale: 1.5, // les lettres grossissent en rejoignant l'amas
-  gather: 16,
+  gravity: 7, // attraction constante vers le centre de l'amas, comme dans Squish
+  leash: 0.7, // rayon (× taille dans l'amas) au-delà duquel une lettre est ramenée
+  leashStiffness: 120,
+  leashDamping: 25,
+  gather: 5, // rappel (plus faible) vers la place tournante de chaque lettre
   spread: 0.45, // places des lettres dans l'amas (part de la pose de départ)
   orbit: 0.18, // rotation des places : l'amas se redistribue
   lockRatio: 0.32, // en deçà (distance des centres / tailles), les lettres sont imbriquées
-  lockTime: 2.5, // s imbriquées avant de se libérer
+  lockTime: 4, // s imbriquées avant de se libérer
   ghostTime: 1.2,
+  ghostFade: 0.6, // durée du retour des collisions après une libération
+  maxSpeed: 4, // vitesse maxi d'une lettre : plus vite, elles s'encastraient en se regroupant
+  ghostSoftness: 0.35, // part des collisions conservée pendant une libération
   unlockRatio: 0.5,
   escape: 9,
-  churn: 0.25,
+  churn: 0.18,
   contact: 650,
+  contactPoints: 12, // un contact compte au plus pour 12 couples de sphères : au-delà, l’amorti cumulé renvoie les lettres
   slop: 0.015, // interpénétration tolérée (rendue en bosse)
   separation: 0.35, // part de l'excès corrigée à chaque sous-pas
   contactDamping: 10,
@@ -246,18 +259,22 @@ const tuning = {
   angularDamping: 3,
   cursorRadius: 0.22,
   // Mollesse
-  squish: 0.8, // part de l'enfoncement rendue en bosse
-  dentRadius: 0.35,
-  pokeDepth: 0.14,
-  pokeRadius: 0.4,
-  pokeDrag: 0.05, // entraînement de la matière par le geste
+  // Préréglage « pâte molle, sans rebond »
+  squish: 1.2, // part de l'enfoncement rendue en bosse
+  dentRadius: 0.45,
+  pokeDepth: 0.2,
+  pokeRadius: 0.38,
+  pokeRest: 0.25, // part du creux qui reste sous un curseur immobile : le creux naît surtout du geste
+  pokeDrag: 0.09, // entraînement de la matière par le geste
   stretch: 0.12, // étirement selon la vitesse
   stretchMax: 0.35,
-  flex: 1.6, // flexion sous la pression
-  softStiffness: 120,
-  softDamping: 5.5,
-  push: 35,
-  drag: 8,
+  flex: 2.5, // flexion sous la pression
+  softStiffness: 130, // matière élastique : elle reprend vite sa forme
+  softDamping: 23, // ≈ amorti critique (2√130 ≈ 22,8) : retour franc, sans rebond
+  push: 10, // le curseur creuse la matière plus qu'il ne bouscule la lettre
+  pushSpeed: 1.5, // vitesse du curseur (unités/s) à partir de laquelle la poussée est entière
+  drag: 2.5,
+  cursorPoints: 6, // le curseur agit au plus sur l’équivalent de 6 sphères par lettre
   hold: false, // fige l'amas, pour régler les matières
 };
 
@@ -353,12 +370,26 @@ function soften(l, dt) {
   l.contacts.forEach((c, j) => {
     const dent = l.dents[j];
     // Plafond : au-delà, la bosse creuserait la lettre au lieu de l'aplatir.
-    spring(dent, c.weight > 0 ? Math.min(c.depth * tuning.squish, tuning.dentRadius * 0.28) * engaged : 0, dt);
+    // Cible, point et direction lissés : le relevé des contacts varie d'une
+    // image à l'autre, et les creux sautillaient.
+    const target = c.weight > 0 ? Math.min(c.depth * tuning.squish, tuning.dentRadius * 0.28) * engaged : 0;
+    dent.target = (dent.target ?? 0) + (target - (dent.target ?? 0)) * Math.min(dt * 8, 1);
+    spring(dent, dent.target, dt);
     if (j >= u.uDent.value.length) return;
     if (c.weight > 0) {
       tmpV.copy(c.point).applyMatrix4(invMatrix);
-      u.uDent.value[j].set(tmpV.x, tmpV.y, tmpV.z, tuning.dentRadius / s);
-      u.uDentN.value[j].copy(c.normal).applyQuaternion(invQ);
+      const d = u.uDent.value[j];
+      const fresh = dent.d < 1e-4;
+      d.x += (tmpV.x - d.x) * (fresh ? 1 : 0.2);
+      d.y += (tmpV.y - d.y) * (fresh ? 1 : 0.2);
+      d.z += (tmpV.z - d.z) * (fresh ? 1 : 0.2);
+      d.w = tuning.dentRadius / s;
+      tmpV.copy(c.normal).applyQuaternion(invQ);
+      if (fresh || !dent.n) dent.n = tmpV.clone();
+      else dent.n.lerp(tmpV, 0.2).normalize();
+      u.uDentN.value[j].copy(dent.n);
+    } else if (dent.n) {
+      u.uDentN.value[j].copy(dent.n);
     }
     u.uDentN.value[j].setLength(Math.max(dent.d, -0.02) / s);
   });
@@ -371,8 +402,15 @@ function soften(l, dt) {
       near = Math.min(near, raycaster.ray.distanceToPoint(proxyW) - (pr.r + l.extra) * s);
     }
   }
-  const press = near < tuning.pokeRadius * 0.5 ? 1 - Math.max(near, 0) / (tuning.pokeRadius * 0.5) : 0;
-  spring(l.poke, press * tuning.pokeDepth, dt);
+  const raw = near < tuning.pokeRadius * 0.5 ? 1 - Math.max(near, 0) / (tuning.pokeRadius * 0.5) : 0;
+  // Cible lissée : sans ça, le creux sautillait quand la sphère la plus
+  // proche du curseur changeait.
+  l.press = (l.press ?? 0) + (raw - (l.press ?? 0)) * Math.min(dt * 10, 1);
+  const press = l.press;
+  // Le creux suit le geste : il se forme quand le curseur passe ou appuie
+  // en bougeant, et la matière se reforme dès qu'il s'arrête.
+  const motion = Math.min(cursor.velocity.length() / tuning.pushSpeed, 1);
+  spring(l.poke, press * tuning.pokeDepth * (tuning.pokeRest + (1 - tuning.pokeRest) * motion), dt);
   u.uRayO.value.copy(raycaster.ray.origin).applyMatrix4(invMatrix);
   u.uRayD.value.copy(raycaster.ray.direction).transformDirection(invMatrix);
   u.uPoke.value.set(tuning.pokeRadius / s, l.poke.d / s);
@@ -453,7 +491,11 @@ function step(dt) {
   if (tangled || letters.some((l) => Math.abs(l.p) > 0.01 || Math.abs(l.v) > 0.01)) {
     physics.center.set(pointerWorld.x * tuning.follow, pointerWorld.y * tuning.follow, 0);
     if (!tangled) physics.center.set(0, 0, 0);
-    physics.scale = tuning.heapScale;
+    // L'échelle des corps suit la formation : à pleine taille dès le départ,
+    // les lettres encore côte à côte se chevauchaient et se repoussaient
+    // violemment (le A et le s tremblaient).
+    const grow = Math.min(1, Math.max(0, letters.reduce((s, l) => s + l.p, 0) / letters.length));
+    physics.scale = 1 + (tuning.heapScale - 1) * grow;
     physics.step(dt, cursor, { ...tuning, churn: reducedMotion ? 0 : tuning.churn * tuning.sway });
   }
 
@@ -485,9 +527,9 @@ function step(dt) {
     // Courbure plafonnée selon l'épaisseur : au-delà, la face intérieure se
     // retournerait et se froisserait.
     writhe(l, p, dt);
-    // Ondulation de surface : entretenue par les ressorts du logo et de la mollesse.
-    const agitation = Math.abs(l.v) + Math.abs(l.flex.v) * 0.5 + Math.abs(l.poke.v) * 8;
-    u.uJiggle.value = reducedMotion ? 0 : Math.min(agitation * tuning.jiggle, tuning.jiggle * 3);
+    // Ondulation de surface : seulement pendant l'enroulement et le
+    // dénouement. Liée au curseur, elle faisait trembloter la matière.
+    u.uJiggle.value = reducedMotion ? 0 : Math.min(Math.abs(l.v) * tuning.jiggle, tuning.jiggle * 3);
 
     // Poils : gravité + inertie (ils traînent derrière le mouvement), dans le
     // repère local de la lettre.
