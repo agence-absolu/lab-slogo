@@ -1,0 +1,145 @@
+import GUI from 'lil-gui';
+import { MATERIALS, MATERIAL_KEYS, PROP_RANGES } from './materials.js';
+
+const NAMES = ['A', 'b', 's', 'o', 'l', 'u'];
+const SHELL_LABELS = {
+  shells: ['Coques (poils)', 0, 48, 1],
+  furLen: ['Longueur des poils', 0, 0.5, 0.001],
+  density: ['Densité des brins', 20, 900, 1],
+  drift: ['Gravité / inertie', 0, 1.5, 0.01],
+};
+
+/**
+ * Panneau de réglage : attribution des matières, animation, puis un dossier
+ * par texture. Les réglages d'une texture valent pour la lettre qui la porte
+ * (et pour toutes, avec ?m=…). « Copier » met la config dans le presse-papiers.
+ */
+export function createDebug({ letters, tuning, setLetterMaterial, applyShells, assign, setTangled }) {
+  const gui = new GUI({ title: 'Slogo — debugger' });
+
+  // Attribution
+  const attribution = gui.addFolder('Lettres');
+  const choice = Object.fromEntries(letters.map((l, i) => [NAMES[i], l.key]));
+  const options = Object.fromEntries(MATERIAL_KEYS.map((k) => [MATERIALS[k].label, k]));
+  const letterCtrls = letters.map((l, i) =>
+    attribution.add(choice, NAMES[i], options).onChange((k) => setLetterMaterial(l, k)),
+  );
+  attribution.add({ tout: () => assign([choice.A]) }, 'tout').name('Matière du A partout');
+
+  // Animation
+  const anim = gui.addFolder('Animation');
+  anim.add(tuning, 'hold').name('Figer l’amas').onChange((v) => setTangled(v));
+  anim.add(tuning, 'tangleStiffness', 5, 150, 1).name('Enroulement : raideur');
+  anim.add(tuning, 'tangleDamping', 0.5, 25, 0.1).name('Enroulement : amorti');
+  anim.add(tuning, 'untangleStiffness', 5, 150, 1).name('Dénouement : raideur');
+  anim.add(tuning, 'untangleDamping', 0.5, 25, 0.1).name('Dénouement : amorti');
+  anim.add(tuning, 'stagger', 0, 0.4, 0.005).name('Décalage entre lettres');
+  anim.add(tuning, 'jiggle', 0, 0.03, 0.0005).name('Gigue');
+  anim.add(tuning, 'follow', 0, 0.5, 0.01).name('Suivi du curseur');
+  anim.add(tuning, 'sway', 0, 3, 0.05).name('Brassage de l’amas');
+  anim.close();
+
+  const phys = gui.addFolder('Physique de l’amas');
+  phys.add(tuning, 'heapScale', 1, 3, 0.05).name('Taille des lettres dans l’amas');
+  phys.add(tuning, 'gather', 0, 40, 0.5).name('Attraction au centre');
+  phys.add(tuning, 'churn', 0, 2, 0.01).name('Brassage (couple)');
+  phys.add(tuning, 'contact', 50, 3000, 10).name('Contact : raideur');
+  phys.add(tuning, 'contactDamping', 0, 60, 0.5).name('Contact : amorti');
+  phys.add(tuning, 'friction', 0, 20, 0.1).name('Frottement');
+  phys.add(tuning, 'linearDamping', 0, 15, 0.1).name('Amorti linéaire');
+  phys.add(tuning, 'angularDamping', 0, 15, 0.1).name('Amorti angulaire');
+  phys.add(tuning, 'cursorRadius', 0, 0.8, 0.01).name('Curseur : rayon');
+  phys.add(tuning, 'push', 0, 300, 1).name('Curseur : poussée');
+  phys.add(tuning, 'drag', 0, 60, 0.5).name('Curseur : entraînement');
+  phys.add(tuning, 'squish', 0, 2, 0.05).name('Mollesse : bosses de contact');
+  phys.add(tuning, 'dentRadius', 0.05, 0.8, 0.01).name('Mollesse : rayon des bosses');
+  phys.add(tuning, 'pokeDepth', 0, 0.25, 0.005).name('Mollesse : pression du curseur');
+  phys.add(tuning, 'pokeRadius', 0.05, 0.8, 0.01).name('Mollesse : rayon du curseur');
+  phys.add(tuning, 'pokeDrag', 0, 0.2, 0.005).name('Mollesse : entraînement du geste');
+  phys.add(tuning, 'stretch', 0, 0.5, 0.005).name('Mollesse : étirement (vitesse)');
+  phys.add(tuning, 'stretchMax', 0, 0.8, 0.01).name('Mollesse : étirement maxi');
+  phys.add(tuning, 'flex', 0, 5, 0.05).name('Mollesse : flexion');
+  phys.add(tuning, 'softStiffness', 10, 600, 5).name('Mollesse : raideur (gelée)');
+  phys.add(tuning, 'softDamping', 0.5, 40, 0.5).name('Mollesse : amorti (gelée)');
+  phys.close();
+
+  // Une texture = un dossier
+  for (const key of MATERIAL_KEYS) {
+    const def = MATERIALS[key];
+    const folder = gui.addFolder(def.label);
+    // Les matériaux de chaque lettre sont créés à la demande : on règle un
+    // modèle et on recopie sur tous ceux qui existent.
+    const model = def.make();
+    const sync = (prop) => {
+      for (const l of letters) {
+        const m = l.materials[key];
+        if (!m) continue;
+        if (m[prop]?.isColor) m[prop].copy(model[prop]);
+        else m[prop] = model[prop];
+      }
+      def.make = wrap(def.make, model, def.props);
+    };
+    for (const prop of def.props) {
+      if (model[prop]?.isColor) addColor(folder, model[prop], prop, () => sync(prop));
+      else folder.add(model, prop, ...PROP_RANGES[prop], 0.01).onChange(() => sync(prop));
+    }
+    for (const [prop, [label, min, max, step]] of Object.entries(SHELL_LABELS)) {
+      if (!def.shells && prop !== 'shells') continue;
+      if (def[prop] === undefined) def[prop] = 0;
+      folder
+        .add(def, prop, min, max, step)
+        .name(label)
+        .onChange(() => letters.filter((l) => l.key === key).forEach(applyShells));
+    }
+    for (const d of Object.values(def.uniforms)) {
+      if (d.texture) continue;
+      if (d.color) addColor(folder, d.value, d.label);
+      else folder.add(d, 'value', d.min, d.max, d.step ?? 0.1).name(d.label);
+    }
+    folder.add({ copy: () => copyConfig(key, model) }, 'copy').name('Copier la config');
+    folder.close();
+  }
+
+  return {
+    toggle: () => gui.show(gui._hidden),
+    refresh: () => letterCtrls.forEach((c, i) => c.setValue(letters[i].key)),
+  };
+}
+
+/** Sélecteur de couleur en hexadécimal sRGB (THREE.Color stocke du linéaire). */
+function addColor(folder, color, label, onChange) {
+  const proxy = { hex: `#${color.getHexString()}` };
+  folder
+    .addColor(proxy, 'hex')
+    .name(label)
+    .onChange((v) => {
+      color.set(v);
+      onChange?.();
+    });
+}
+
+/** Les matériaux créés plus tard (mélange) reprennent les réglages en cours. */
+function wrap(make, model, props) {
+  const base = make.base || make;
+  const next = () => {
+    const m = base();
+    for (const p of props) {
+      if (m[p]?.isColor) m[p].copy(model[p]);
+      else m[p] = model[p];
+    }
+    return m;
+  };
+  next.base = base;
+  return next;
+}
+
+function copyConfig(key, model) {
+  const def = MATERIALS[key];
+  const out = { props: {}, shells: {}, uniforms: {} };
+  for (const p of def.props) out.props[p] = model[p]?.isColor ? `#${model[p].getHexString()}` : model[p];
+  for (const p of ['shells', 'furLen', 'density', 'drift']) if (def[p] !== undefined) out.shells[p] = def[p];
+  for (const [n, d] of Object.entries(def.uniforms)) if (!d.texture) out.uniforms[n] = d.color ? `#${d.value.getHexString()}` : d.value;
+  const text = JSON.stringify({ [key]: out }, null, 2);
+  navigator.clipboard?.writeText(text);
+  console.info(text);
+}

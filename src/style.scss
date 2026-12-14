@@ -1,0 +1,94 @@
+:root {
+  --stage-bg: #3e78ff;
+  --stage-fg: #fbf8f6;
+}
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+html,
+body {
+  background: var(--stage-bg);
+  color: var(--stage-fg);
+  font-family: system-ui, -apple-system, 'Segoe UI', sans-serif;
+  height: 100%;
+  overflow: hidden;
+  -webkit-font-smoothing: antialiased;
+}
+
+.visually-hidden {
+  clip-path: inset(50%);
+  height: 1px;
+  overflow: hidden;
+  position: absolute;
+  white-space: nowrap;
+  width: 1px;
+}
+
+/* Même grille que le hero de la home (.logo-billes-page .hero), visible
+   avant le premier rendu WebGL. */
+.Stage {
+  background-color: var(--stage-bg);
+  background-image:
+    radial-gradient(circle, #14234740 0.8px, #0000 1.4px),
+    linear-gradient(90deg, #fff1 1px, #0000 1px),
+    linear-gradient(#fff1 1px, #0000 1px);
+  background-position: -0.4167vw -0.486vw, 2.85vw 0, 0 2.85vw;
+  background-size: 6.6667vw 6.6667vw;
+  height: 100%;
+  position: relative;
+
+  &-canvas {
+    display: block;
+    height: 100%;
+    touch-action: manipulation;
+    width: 100%;
+  }
+
+  &-hint {
+    font-size: 0.8125rem;
+    left: 50%;
+    letter-spacing: 0.02em;
+    opacity: 0.6;
+    pointer-events: none;
+    position: absolute;
+    top: 1.5rem;
+    transform: translateX(-50%);
+    white-space: nowrap;
+  }
+
+  &-actions {
+    bottom: max(1.5rem, env(safe-area-inset-bottom));
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    justify-content: center;
+    left: 1rem;
+    position: absolute;
+    right: 1rem;
+  }
+
+  &-shuffle {
+    background: color-mix(in srgb, var(--stage-fg) 8%, transparent);
+    border: 1px solid color-mix(in srgb, var(--stage-fg) 25%, transparent);
+    border-radius: 999px;
+    color: inherit;
+    cursor: pointer;
+    font: inherit;
+    font-size: 0.875rem;
+    padding: 0.45rem 1rem;
+    transition: background 0.2s, border-color 0.2s;
+
+    &:hover {
+      border-color: color-mix(in srgb, var(--stage-fg) 60%, transparent);
+    }
+
+    &:focus-visible {
+      outline: 2px solid var(--stage-fg);
+      outline-offset: 2px;
+    }
+  }
+}

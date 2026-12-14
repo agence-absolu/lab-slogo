@@ -1,0 +1,496 @@
+import * as THREE from 'three';
+import plasticColor from './textures/plastic017a/color.jpg';
+import plasticRough from './textures/plastic017a/roughness.jpg';
+import plasticHeight from './textures/plastic017a/displacement.jpg';
+
+// Textures photo (ambientCG, CC0), chargées une fois et partagées.
+const loader = new THREE.TextureLoader();
+function tex(url, srgb = false) {
+  const t = loader.load(url);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.anisotropy = 4;
+  if (srgb) t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+
+/*
+ * Matières. Toutes reposent sur les matériaux PBR de Three.js, auxquels
+ * onBeforeCompile ajoute :
+ * - au vertex : la déformation de la lettre (torsion puis enroulement autour
+ *   d'un axe de son plan), la gigue de gelée, et pour les matières à poils
+ *   le décalage des coques (shell fur) le long de la normale déformée ;
+ * - au fragment : le motif propre à la matière (pores, feutre, couture,
+ *   brins), calé sur la position de repos pour coller à la surface.
+ */
+
+const VERTEX_HEAD = /* glsl */ `
+uniform float uTime;
+uniform float uBend;
+uniform float uBendAngle;
+uniform float uTwist;
+uniform float uJiggle;
+uniform float uShells;
+uniform float uFurLen;
+uniform vec3 uDrift;
+// Mollesse : bosses de contact (point local + rayon, direction × profondeur)
+// et pression du curseur (rayon local, direction du rayon, rayon, profondeur).
+#define SLOGO_DENTS 6
+uniform vec4 uDent[SLOGO_DENTS];
+uniform vec3 uDentN[SLOGO_DENTS];
+uniform vec3 uRayO;
+uniform vec3 uRayD;
+uniform vec2 uPoke;
+uniform vec3 uDrag;    // entraînement par le curseur (local)
+uniform vec4 uStretch; // étirement : direction (xyz), quantité (w, négatif = écrasement)
+attribute vec2 aLogo;
+varying vec3 vRest;
+varying vec3 vRestN;
+varying vec2 vLogo;
+varying float vShell;
+
+vec3 slogoDeform(vec3 p) {
+  vec2 dir = vec2(cos(uBendAngle), sin(uBendAngle));
+  vec2 perp = vec2(-dir.y, dir.x);
+  float u = dot(p.xy, dir);
+  float v = dot(p.xy, perp);
+  float z = p.z;
+  // Torsion autour de l'axe d'enroulement.
+  float ta = uTwist * u;
+  float c = cos(ta);
+  float s = sin(ta);
+  float v2 = v * c - z * s;
+  float z2 = v * s + z * c;
+  // Enroulement : la bande se courbe autour d'un axe parallèle à perp.
+  float u3 = u;
+  float z3 = z2;
+  if (abs(uBend) > 1e-4) {
+    float R = 1.0 / uBend;
+    float r = R - z2;
+    float ph = u * uBend;
+    u3 = r * sin(ph);
+    z3 = R - r * cos(ph);
+  }
+  return vec3(dir * u3 + perp * v2, z3);
+}
+
+// Après l'enroulement : la matière cède là où une autre lettre appuie, et
+// sous le curseur, qui enfonce la surface dans l'axe du regard.
+vec3 slogoSoft(vec3 p) {
+  for (int i = 0; i < SLOGO_DENTS; i++) {
+    float w = 1.0 - smoothstep(0.0, uDent[i].w, length(p - uDent[i].xyz));
+    p += uDentN[i] * w * w;
+  }
+  // Curseur : creux dans l'axe du regard, bourrelet autour, et la matière
+  // entraînée dans le sens du geste.
+  vec3 rel = p - uRayO;
+  vec3 off = rel - uRayD * dot(rel, uRayD);
+  float d = length(off);
+  float w = 1.0 - smoothstep(0.0, uPoke.x, d);
+  float core = w * w * (3.0 - 2.0 * w);
+  p += uRayD * uPoke.y * core;
+  p += off / max(d, 1e-4) * uPoke.y * 0.3 * w * (1.0 - w) * 4.0 * step(0.0, uPoke.y);
+  p += uDrag * core;
+  // Écrasement / étirement à volume à peu près constant.
+  float s = uStretch.w;
+  if (abs(s) > 1e-4) {
+    vec3 sd = uStretch.xyz;
+    float along = dot(p, sd);
+    p += sd * along * s - (p - sd * along) * s * 0.5;
+  }
+  return p;
+}
+
+vec3 slogoAll(vec3 p) {
+  return slogoSoft(slogoDeform(p));
+}
+`;
+
+const VERTEX_NORMAL = /* glsl */ `
+vec3 sN0 = normalize(normal);
+vec3 sT = normalize(cross(sN0, abs(sN0.y) < 0.99 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0)));
+vec3 sB = cross(sN0, sT);
+float sJ = sin(dot(position, vec3(11.0, 9.0, 7.0)) + uTime * 16.0) * uJiggle;
+vec3 sP0 = position + sN0 * sJ;
+const float sE = 0.003;
+vec3 sP = slogoAll(sP0);
+vec3 objectNormal = normalize(cross(slogoAll(sP0 + sT * sE) - sP, slogoAll(sP0 + sB * sE) - sP));
+float sShell = uShells > 0.0 ? float(gl_InstanceID) / uShells : 0.0;
+float sLen = uFurLen * sShell;
+sP += objectNormal * sLen + uDrift * sLen * sShell;
+vShell = sShell;
+vRest = position;
+vRestN = sN0;
+vLogo = aLogo;
+#ifdef USE_TANGENT
+  vec3 objectTangent = vec3(tangent.xyz);
+#endif
+`;
+
+const FRAGMENT_HEAD = /* glsl */ `
+uniform float uTime;
+uniform float uDensity;
+varying vec3 vRest;
+varying vec3 vRestN;
+varying vec2 vLogo;
+varying float vShell;
+
+// Hachage entier (PCG) : sin() perd sa précision sur GPU dès que les
+// coordonnées grandissent, et les brins s'alignaient en rangées.
+uint sPcg(uint v) {
+  uint s = v * 747796405u + 2891336453u;
+  uint w = ((s >> ((s >> 28u) + 4u)) ^ s) * 277803737u;
+  return (w >> 22u) ^ w;
+}
+uint sKey(vec3 p) {
+  ivec3 i = ivec3(floor(p + 0.5));
+  return sPcg(uint(i.x) + sPcg(uint(i.y) + sPcg(uint(i.z))));
+}
+const float sInv = 1.0 / 4294967295.0;
+float sHash1(vec3 p) { return float(sKey(p)) * sInv; }
+vec2 sHash2(vec2 p) {
+  uint a = sKey(vec3(p, 17.0));
+  return vec2(float(a), float(sPcg(a))) * sInv;
+}
+vec3 sHash3(vec3 p) {
+  uint a = sKey(p);
+  uint b = sPcg(a);
+  return vec3(float(a), float(b), float(sPcg(b))) * sInv;
+}
+float sNoise(vec3 p) {
+  vec3 i = floor(p);
+  vec3 f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  return mix(
+    mix(mix(sHash1(i), sHash1(i + vec3(1, 0, 0)), f.x), mix(sHash1(i + vec3(0, 1, 0)), sHash1(i + vec3(1, 1, 0)), f.x), f.y),
+    mix(mix(sHash1(i + vec3(0, 0, 1)), sHash1(i + vec3(1, 0, 1)), f.x), mix(sHash1(i + vec3(0, 1, 1)), sHash1(i + vec3(1, 1, 1)), f.x), f.y),
+    f.z);
+}
+float sWorley(vec3 p) {
+  vec3 i = floor(p);
+  vec3 f = fract(p);
+  float d = 8.0;
+  for (int x = -1; x <= 1; x++)
+  for (int y = -1; y <= 1; y++)
+  for (int z = -1; z <= 1; z++) {
+    vec3 g = vec3(x, y, z);
+    vec3 o = sHash3(i + g);
+    vec3 r = g + o - f;
+    d = min(d, dot(r, r));
+  }
+  return sqrt(d);
+}
+// Projection plane choisie selon la normale de repos (poils, feutre).
+vec2 sSurfUv() {
+  vec3 a = abs(vRestN);
+  return a.z > 0.55 ? vRest.xy : (a.x > a.y ? vRest.yz : vRest.xz);
+}
+// Brin de la coque courante, sur une grille donnée (angle, pas, décalage) :
+// renvoie la longueur relative du brin touché, ou -1.
+float sStrandGrid(vec2 uv, mat2 rot, float density, float thickness, float minLen, float salt) {
+  vec2 q = rot * uv * density + salt;
+  vec2 cell = floor(q);
+  vec2 h = sHash2(cell + salt);
+  float len = mix(minLen, 1.0, h.y);
+  if (vShell > len) return -1.0;
+  // Chaque brin penche un peu, dans sa propre direction : les couches de
+  // coques ne se lisent plus en tranches.
+  vec2 lean = sHash2(cell + salt + 71.0) - 0.5;
+  vec2 c = 0.5 + (h - 0.5) * 0.4 + lean * 0.45 * vShell;
+  float r = thickness * (1.0 - vShell / len);
+  return length(fract(q) - c) < r ? len : -1.0;
+}
+// Deux grilles superposées, tournées et de pas différents : une seule, même
+// tournée, se lisait en moiré (rayures, losanges) dès que les brins passent
+// sous ~3 px.
+float sStrand(float density, float thickness, float minLen) {
+  vec2 uv = sSurfUv();
+  float a = sStrandGrid(uv, mat2(0.743, -0.669, 0.669, 0.743), density * 0.75, thickness, minLen, 0.0);
+  if (a >= 0.0) return a;
+  return sStrandGrid(uv, mat2(-0.454, 0.891, -0.891, -0.454), density * 0.62, thickness, minLen, 37.0);
+}
+// Échantillonnage triplanaire sur la position de repos (pas d'UV).
+vec4 sTri(sampler2D t, float s) {
+  vec3 w = pow(abs(vRestN), vec3(4.0));
+  w /= w.x + w.y + w.z;
+  return texture(t, vRest.yz * s) * w.x + texture(t, vRest.xz * s) * w.y + texture(t, vRest.xy * s) * w.z;
+}
+// Relief procédural : perturbe la normale selon la pente d'un champ de hauteur.
+vec3 sBump(vec3 n, float h, float strength) {
+  vec3 sx = dFdx(-vViewPosition);
+  vec3 sy = dFdy(-vViewPosition);
+  vec3 r1 = cross(sy, n);
+  vec3 r2 = cross(n, sx);
+  float det = dot(sx, r1);
+  vec2 dh = vec2(dFdx(h), dFdy(h)) * strength;
+  vec3 grad = sign(det) * (dh.x * r1 + dh.y * r2);
+  return normalize(abs(det) * n - grad);
+}
+`;
+
+// Uniforme réglable depuis le debugger : valeur, bornes, libellé.
+const u = (value, min, max, label, step) => ({ value, min, max, label, step });
+const c = (hex, label) => ({ value: new THREE.Color(hex), label, color: true });
+
+/*
+ * Chaque matière : constructeur et propriétés PBR exposées au debugger
+ * (`props`), coques de poils (`shells`, `furLen`, `density`, `drift`),
+ * uniformes de motif partagés par les six lettres (`uniforms`), et morceaux de
+ * fragment injectés (discard des brins, couleur, rugosité, relief).
+ */
+export const MATERIALS = {
+  sponge: {
+    label: 'Éponge',
+    shells: 0,
+    make: () => new THREE.MeshStandardMaterial({ color: '#f4c430', roughness: 0.95, metalness: 0 }),
+    props: ['color', 'roughness'],
+    uniforms: {
+      uPoreScale: u(34, 5, 120, 'Pores : échelle'),
+      uPoreFine: u(80, 20, 240, 'Pores fins : échelle'),
+      uPoreSize: u(0.42, 0.15, 0.8, 'Pores : ouverture', 0.01),
+      uPoreBump: u(0.09, 0, 0.4, 'Pores : relief', 0.005),
+      uPoreColor: c('#917026', 'Fond des pores'),
+    },
+    fragment: {
+      color: /* glsl */ `
+        float sPore = smoothstep(uPoreSize * 0.3, uPoreSize, sWorley(vRest * uPoreScale)) * 0.75
+          + smoothstep(uPoreSize * 0.2, uPoreSize * 0.9, sWorley(vRest * uPoreFine + 3.0)) * 0.25;
+        diffuseColor.rgb *= mix(uPoreColor, vec3(1.0), sPore);
+      `,
+      normal: /* glsl */ `normal = sBump(normal, sPore, uPoreBump);`,
+    },
+  },
+
+  tennis: {
+    label: 'Balle de tennis',
+    shells: 10,
+    furLen: 0.012,
+    density: 520,
+    drift: 0,
+    make: () =>
+      new THREE.MeshPhysicalMaterial({
+        color: '#dcf52a',
+        roughness: 0.92,
+        sheen: 1,
+        sheenColor: new THREE.Color('#f6ffb0'),
+        sheenRoughness: 0.45,
+      }),
+    props: ['color', 'roughness', 'sheen', 'sheenColor', 'sheenRoughness'],
+    uniforms: {
+      uSeamWidth: u(0.033, 0, 0.1, 'Couture : largeur', 0.001),
+      uSeamAmp: u(0.17, 0, 0.5, 'Couture : amplitude', 0.01),
+      uSeamFreq: u(2.4, 0.5, 8, 'Couture : fréquence', 0.05),
+      uSeamColor: c('#f7f7f2', 'Couture : couleur'),
+      uFeltScale: u(120, 20, 400, 'Feutre : grain'),
+      uFeltBump: u(0.02, 0, 0.1, 'Feutre : relief', 0.001),
+    },
+    fragment: {
+      discard: /* glsl */ `
+        float sSeamD = abs(vLogo.y - uSeamAmp * sin(vLogo.x * uSeamFreq + 0.6));
+        if (vShell > 0.0) {
+          if (sSeamD < uSeamWidth * 1.5 || sStrand(uDensity, 0.42, 0.3) < 0.0) discard;
+        }
+      `,
+      color: /* glsl */ `
+        float sSeam = 1.0 - smoothstep(uSeamWidth * 0.85, uSeamWidth, sSeamD);
+        float sFelt = sNoise(vRest * uFeltScale) * 0.5 + sNoise(vRest * uFeltScale * 0.25) * 0.5;
+        diffuseColor.rgb *= mix(0.82, 1.08, sFelt) * mix(0.75, 1.05, vShell);
+        diffuseColor.rgb = mix(diffuseColor.rgb, uSeamColor, sSeam);
+      `,
+      roughness: /* glsl */ `roughnessFactor = mix(roughnessFactor, 0.55, sSeam);`,
+      normal: /* glsl */ `normal = sBump(normal, sFelt * 0.4 - smoothstep(uSeamWidth, uSeamWidth * 0.55, abs(sSeamD - uSeamWidth)) * 0.6, uFeltBump);`,
+    },
+  },
+
+  fur: {
+    label: 'Fourrure',
+    shells: 28,
+    furLen: 0.1,
+    density: 120,
+    drift: 0.3,
+    make: () => new THREE.MeshStandardMaterial({ color: '#ffaed1', roughness: 0.75 }),
+    props: ['color', 'roughness'],
+    uniforms: {
+      uStrandWidth: u(0.5, 0.1, 0.8, 'Brins : épaisseur', 0.01),
+      uStrandMin: u(0.55, 0, 1, 'Brins : longueur mini', 0.01),
+      uRootShade: u(0.22, 0, 1, 'Ombre aux racines', 0.01),
+      uToneScale: u(6, 0, 30, 'Mèches : échelle', 0.5),
+      uToneColor: c('#cfb8ad', 'Mèches : teinte'),
+    },
+    fragment: {
+      discard: /* glsl */ `
+        if (vShell > 0.0 && sStrand(uDensity, uStrandWidth, uStrandMin) < 0.0) discard;
+      `,
+      color: /* glsl */ `
+        diffuseColor.rgb *= mix(uToneColor, vec3(1.05), sNoise(vRest * uToneScale));
+        diffuseColor.rgb *= mix(uRootShade, 1.0, pow(vShell, 0.7));
+      `,
+    },
+  },
+
+  moss: {
+    label: 'Mousse végétale',
+    shells: 18,
+    furLen: 0.05,
+    density: 150,
+    drift: 0.05,
+    make: () => new THREE.MeshStandardMaterial({ color: '#5f8f2a', roughness: 0.9 }),
+    props: ['roughness'],
+    uniforms: {
+      uClumpScale: u(14, 2, 60, 'Touffes : échelle', 0.5),
+      uClumpMin: u(0.35, 0, 1, 'Touffes : hauteur mini', 0.01),
+      uStrandWidth: u(0.48, 0.1, 0.8, 'Brins : épaisseur', 0.01),
+      uRootColor: c('#4f7040', 'Racines'),
+      uTipColor: c('#cfe682', 'Pointes'),
+      uTipColor2: c('#edeb99', 'Pointes sèches'),
+    },
+    fragment: {
+      discard: /* glsl */ `
+        float sClump = smoothstep(0.25, 0.75, sNoise(vRest * uClumpScale));
+        if (vShell > 0.0) {
+          if (vShell > mix(uClumpMin, 1.0, sClump) || sStrand(uDensity, uStrandWidth, 0.5) < 0.0) discard;
+        }
+      `,
+      color: /* glsl */ `
+        float sHue = sNoise(vRest * 5.0 + 11.0);
+        vec3 sTip = mix(uTipColor, uTipColor2, sHue * sHue);
+        diffuseColor.rgb = mix(uRootColor, sTip, pow(vShell, 0.8)) * mix(0.7, 1.15, sClump);
+        if (vShell == 0.0) diffuseColor.rgb = uRootColor * 0.8;
+      `,
+    },
+  },
+
+  softPlastic: {
+    label: 'Plastique souple',
+    shells: 0,
+    make: () =>
+      new THREE.MeshPhysicalMaterial({
+        color: '#ffffff',
+        roughness: 1,
+        clearcoat: 0.35,
+        clearcoatRoughness: 0.3,
+        sheen: 0.3,
+        sheenColor: new THREE.Color('#d8ffd0'),
+      }),
+    props: ['color', 'roughness', 'clearcoat', 'clearcoatRoughness', 'sheen'],
+    uniforms: {
+      uTexScale: u(1.2, 0.2, 6, 'Texture : échelle', 0.05),
+      uTexBump: u(0.35, 0, 2, 'Texture : relief', 0.01),
+      uColorMap: { value: tex(plasticColor, true), texture: true },
+      uRoughMap: { value: tex(plasticRough), texture: true },
+      uHeightMap: { value: tex(plasticHeight), texture: true },
+    },
+    fragment: {
+      color: /* glsl */ `diffuseColor.rgb *= sTri(uColorMap, uTexScale).rgb;`,
+      roughness: /* glsl */ `roughnessFactor *= sTri(uRoughMap, uTexScale).r;`,
+      normal: /* glsl */ `normal = sBump(normal, sTri(uHeightMap, uTexScale).r, uTexBump);`,
+    },
+  },
+
+  metal: {
+    label: 'Métal irisé',
+    shells: 0,
+    make: () =>
+      new THREE.MeshPhysicalMaterial({
+        color: '#e9e9f0',
+        metalness: 1,
+        roughness: 0.16,
+        iridescence: 1,
+        iridescenceIOR: 1.7,
+        iridescenceThicknessMinimum: 180,
+        iridescenceThicknessMaximum: 820,
+        clearcoat: 0.6,
+        clearcoatRoughness: 0.08,
+      }),
+    props: ['color', 'metalness', 'roughness', 'iridescence', 'iridescenceIOR', 'clearcoat', 'clearcoatRoughness'],
+    uniforms: {},
+    fragment: {},
+  },
+
+  plastic: {
+    label: 'Plastique translucide',
+    shells: 0,
+    make: () =>
+      new THREE.MeshPhysicalMaterial({
+        color: '#fff2c4',
+        metalness: 0,
+        roughness: 0.14,
+        transmission: 1,
+        thickness: 0.35,
+        ior: 1.46,
+        attenuationColor: new THREE.Color('#e8ff00'),
+        attenuationDistance: 0.6,
+        clearcoat: 1,
+        clearcoatRoughness: 0.05,
+        specularIntensity: 1,
+      }),
+    props: ['color', 'roughness', 'transmission', 'thickness', 'ior', 'attenuationColor', 'attenuationDistance', 'clearcoat'],
+    uniforms: {},
+    fragment: {},
+  },
+};
+
+/** Bornes des propriétés PBR exposées au debugger. */
+export const PROP_RANGES = {
+  roughness: [0, 1],
+  metalness: [0, 1],
+  sheen: [0, 1],
+  sheenRoughness: [0, 1],
+  iridescence: [0, 1],
+  iridescenceIOR: [1, 2.333],
+  clearcoat: [0, 1],
+  clearcoatRoughness: [0, 1],
+  transmission: [0, 1],
+  thickness: [0, 2],
+  ior: [1, 2.333],
+  attenuationDistance: [0.05, 5],
+};
+
+export const MATERIAL_KEYS = Object.keys(MATERIALS);
+
+/** Uniformes propres à une lettre, partagés par tous ses matériaux. */
+export function letterUniforms() {
+  return {
+    uTime: { value: 0 },
+    uBend: { value: 0 },
+    uBendAngle: { value: 0 },
+    uTwist: { value: 0 },
+    uJiggle: { value: 0 },
+    uShells: { value: 0 },
+    uFurLen: { value: 0 },
+    uDensity: { value: 100 },
+    uDrift: { value: new THREE.Vector3() },
+    uDent: { value: Array.from({ length: 6 }, () => new THREE.Vector4(0, 0, 0, 1)) },
+    uDentN: { value: Array.from({ length: 6 }, () => new THREE.Vector3()) },
+    uRayO: { value: new THREE.Vector3(0, 0, 100) },
+    uRayD: { value: new THREE.Vector3(0, 0, -1) },
+    uPoke: { value: new THREE.Vector2(0.2, 0) },
+    uDrag: { value: new THREE.Vector3() },
+    uStretch: { value: new THREE.Vector4(1, 0, 0, 0) },
+  };
+}
+
+/** Instancie la matière `key` pour une lettre. */
+export function createMaterial(key, uniforms) {
+  const def = MATERIALS[key];
+  const material = def.make();
+  const f = def.fragment;
+  const shared = Object.entries(def.uniforms);
+  const declarations = shared
+    .map(([name, d]) => `uniform ${d.texture ? 'sampler2D' : d.color ? 'vec3' : 'float'} ${name};`)
+    .join('\n');
+  material.onBeforeCompile = (shader) => {
+    Object.assign(shader.uniforms, uniforms, def.uniforms);
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', `#include <common>\n${VERTEX_HEAD}`)
+      .replace('#include <beginnormal_vertex>', VERTEX_NORMAL)
+      .replace('#include <begin_vertex>', 'vec3 transformed = sP;');
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', `#include <common>\n${FRAGMENT_HEAD}\n${declarations}`)
+      .replace('#include <clipping_planes_fragment>', `#include <clipping_planes_fragment>\n${f.discard || ''}`)
+      .replace('#include <color_fragment>', `#include <color_fragment>\n${f.color || ''}`)
+      .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>\n${f.roughness || ''}`)
+      .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>\n${f.normal || ''}`);
+  };
+  material.customProgramCacheKey = () => `slogo-${key}`;
+  return material;
+}

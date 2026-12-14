@@ -1,0 +1,21 @@
+{
+  "name": "slogo",
+  "private": true,
+  "version": "0.0.1",
+  "description": "Une démo de plus dans l’univers du Lab Absolu.",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview"
+  },
+  "devDependencies": {
+    "sass": "^1.109.0",
+    "vite": "^7.1.0"
+  },
+  "dependencies": {
+    "delaunator": "^5.1.0",
+    "lil-gui": "^0.21.0",
+    "three": "^0.187.0"
+  }
+}

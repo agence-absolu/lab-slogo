@@ -1,0 +1,468 @@
+import './style.scss';
+import * as THREE from 'three';
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+import { buildLetters, logoSize } from './logo.js';
+import { Heap, deform } from './physics.js';
+import { MATERIALS, MATERIAL_KEYS, createMaterial, letterUniforms } from './materials.js';
+
+const MAX_SHELLS = 48;
+const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+// Pseudo-aléatoire déterministe : le même amas à chaque visite.
+function rng(seed) {
+  return () => {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    return seed / 4294967296;
+  };
+}
+
+// ---------------------------------------------------------------- scène
+
+const canvas = document.querySelector('.Stage-canvas');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.05;
+
+const scene = new THREE.Scene();
+const pmrem = new THREE.PMREMGenerator(renderer);
+scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+scene.environmentIntensity = 0.9;
+
+const camera = new THREE.PerspectiveCamera(26, 1, 0.1, 100);
+
+const key = new THREE.DirectionalLight('#fff4e8', 2.2);
+key.position.set(-3, 4, 5);
+const rim = new THREE.DirectionalLight('#cfe0ff', 1.4);
+rim.position.set(4, -1, -3);
+scene.add(key, rim, new THREE.HemisphereLight('#ffffff', '#404050', 0.5));
+
+// Fond : bleu Absolu et grille du hero de la home (même motif que le CSS de
+// .logo-billes-page .hero, cellule de 6,6667vw). Dessiné dans la scène, et
+// pas seulement en CSS, pour que le plastique translucide le réfracte.
+const backdropUniforms = { uSize: { value: new THREE.Vector2(1, 1) } };
+const backdrop = new THREE.Mesh(
+  new THREE.PlaneGeometry(2, 2),
+  new THREE.ShaderMaterial({
+    uniforms: backdropUniforms,
+    depthWrite: false,
+    depthTest: false,
+    vertexShader: 'varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 1.0, 1.0); }',
+    fragmentShader: /* glsl */ `
+      uniform vec2 uSize; // taille CSS du canevas, en px
+      varying vec2 vUv;
+      void main() {
+        vec2 px = vec2(vUv.x, 1.0 - vUv.y) * uSize; // repère CSS, y vers le bas
+        float vw = uSize.x / 100.0;
+        float cell = 6.6667 * vw;
+        vec3 col = vec3(0.243, 0.471, 1.0);
+        // Lignes de 1px, décalées de 2,85vw.
+        vec2 l = mod(px - 2.85 * vw, cell);
+        float line = max(step(l.x, 1.0), step(l.y, 1.0));
+        col = mix(col, vec3(1.0), line * 0.067);
+        // Points : radial-gradient(circle, #14234740 .8px, transparent 1.4px).
+        vec2 d = mod(px - vec2(-0.4167, -0.486) * vw, cell) - cell * 0.5;
+        float dotMask = 1.0 - smoothstep(0.8, 1.4, length(d));
+        col = mix(col, vec3(0.078, 0.137, 0.278), dotMask * 0.25);
+        // Motif composé en sRGB comme le CSS, puis passé en linéaire : la
+        // sortie le reconvertit, et la passe de transmission le lit tel quel.
+        col = mix(col / 12.92, pow((col + 0.055) / 1.055, vec3(2.4)), step(0.04045, col));
+        gl_FragColor = vec4(col, 1.0);
+        #include <colorspace_fragment>
+      }
+    `,
+  }),
+);
+backdrop.frustumCulled = false;
+backdrop.renderOrder = -1;
+scene.add(backdrop);
+
+// ---------------------------------------------------------------- lettres
+
+const letters = buildLetters();
+const bounds = logoSize(letters);
+const random = rng(7);
+
+const heap = new THREE.Group();
+scene.add(heap);
+
+for (const l of letters) {
+  l.uniforms = letterUniforms();
+  l.materials = {};
+  l.mesh = new THREE.InstancedMesh(l.geometry, undefined, MAX_SHELLS + 1);
+  l.mesh.frustumCulled = false;
+  heap.add(l.mesh);
+
+  // Pose de départ dans l'amas (la physique la desserre ensuite) :
+  // orientation quelconque, enroulement partiel autour d'un axe pris au
+  // hasard — assez pour s'entremêler, pas au point de perdre la lettre.
+  const angle = random() * Math.PI;
+  const extent = Math.abs(Math.cos(angle)) * l.size.x + Math.abs(Math.sin(angle)) * l.size.y;
+  const curl = (0.45 + random() * 0.5) * Math.PI * (random() < 0.5 ? -1 : 1);
+  l.tangled = {
+    position: new THREE.Vector3((random() - 0.5) * 2.2, (random() - 0.5) * 1.3, (random() - 0.5) * 0.8),
+    // Rotations modérées hors du plan : les lettres restent lisibles, de face ou de trois quarts.
+    rotation: new THREE.Euler((random() - 0.5) * 1.6, (random() - 0.5) * 1.8, (random() - 0.5) * Math.PI * 2),
+    bend: curl / extent,
+    twist: (random() - 0.5) * 2,
+  };
+  l.uniforms.uBendAngle.value = angle;
+  l.phase = random() * Math.PI * 2;
+  // Ressort de la lettre : p = 0 au repos, 1 dans l'amas ; il dépasse.
+  l.p = 0;
+  l.v = 0;
+  l.delay = 0;
+  l.prev = new THREE.Vector3().copy(l.rest);
+  l.velocity = new THREE.Vector3();
+  l.drift = new THREE.Vector3();
+  // Ressorts de la mollesse : une bosse par autre lettre, plus la pression du curseur.
+  l.dents = letters.map(() => ({ d: 0, v: 0 }));
+  l.poke = { d: 0, v: 0 };
+  l.stretch = { d: 0, v: 0 };
+  l.stretchDir = new THREE.Vector3(1, 0, 0);
+  l.flex = { d: 0, v: 0 };
+  l.flexSign = random() < 0.5 ? -1 : 1;
+}
+
+function spring(s, target, dt) {
+  const k = tuning.softStiffness;
+  const c = reducedMotion ? 2 * Math.sqrt(k) : tuning.softDamping;
+  s.v += (k * (target - s.d) - c * s.v) * dt;
+  s.d += s.v * dt;
+}
+
+const physics = new Heap(letters);
+
+let debug = null;
+
+// Une matière par lettre. Ordre de départ : A fourrure, b éponge, s métal
+// irisé, o balle de tennis, l plastique, u mousse.
+const START = ['fur', 'sponge', 'metal', 'tennis', 'softPlastic', 'moss'];
+
+/** Recopie sur une lettre les réglages de coques de sa matière. */
+function applyShells(l) {
+  const def = MATERIALS[l.key];
+  l.mesh.count = Math.min(def.shells, MAX_SHELLS) + 1;
+  l.uniforms.uShells.value = Math.min(def.shells, MAX_SHELLS);
+  l.uniforms.uFurLen.value = def.furLen || 0;
+  l.uniforms.uDensity.value = def.density || 100;
+}
+
+function setLetterMaterial(l, key) {
+  l.key = key;
+  l.materials[key] ??= createMaterial(key, l.uniforms);
+  l.mesh.material = l.materials[key];
+  applyShells(l);
+  // Les poils comptent dans le volume : une lettre en fourrure prend plus de place.
+  l.extra = MATERIALS[key].shells ? (MATERIALS[key].furLen || 0) * 0.6 : 0;
+}
+
+function assign(keys) {
+  letters.forEach((l, i) => setLetterMaterial(l, keys[i % keys.length]));
+  debug?.refresh();
+}
+
+/**
+ * Redistribue les matières, toutes différentes, prises parmi les sept : chaque
+ * lettre change de matière.
+ */
+function shuffle() {
+  const before = letters.map((l) => l.key);
+  let keys;
+  do {
+    keys = MATERIAL_KEYS.slice();
+    for (let i = keys.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [keys[i], keys[j]] = [keys[j], keys[i]];
+    }
+    keys = keys.slice(0, letters.length);
+  } while (keys.some((k, i) => k === before[i]));
+  assign(keys);
+}
+
+// ---------------------------------------------------------------- interface
+
+const param = new URLSearchParams(location.search);
+// ?m=fur force une seule matière sur tout le logo (pratique pour régler).
+assign(param.get('m') in MATERIALS ? [param.get('m')] : START);
+
+document.querySelector('.Stage-shuffle').addEventListener('click', shuffle);
+addEventListener('keydown', (e) => {
+  if (e.code === 'Space' && !e.target.closest('button, input, select')) {
+    e.preventDefault();
+    shuffle();
+  }
+  if (e.code === 'KeyD' && !e.target.closest('input, select')) toggleDebug();
+});
+
+// Debugger (?debug ou touche D) : chargé à la demande.
+async function toggleDebug() {
+  if (debug) {
+    debug.toggle();
+    return;
+  }
+  const { createDebug } = await import('./debug.js');
+  debug = createDebug({ letters, tuning, setLetterMaterial, applyShells, assign, setTangled });
+}
+if (param.has('debug')) toggleDebug();
+
+// ---------------------------------------------------------------- survol
+
+const pointer = new THREE.Vector2(); // NDC
+const pointerWorld = new THREE.Vector3(99, 99, 0);
+const raycaster = new THREE.Raycaster();
+const plane = new THREE.Plane(new THREE.Vector3(0, 0, 1), 0);
+let tangled = false;
+
+// Réglages de l'animation (exposés au debugger).
+const tuning = {
+  tangleStiffness: 32,
+  tangleDamping: 6.5,
+  untangleStiffness: 55,
+  untangleDamping: 7.5,
+  stagger: 0.09,
+  jiggle: 0.006,
+  follow: 0.12,
+  sway: 1,
+  // Physique de l'amas
+  heapScale: 1.5, // les lettres grossissent en rejoignant l'amas
+  gather: 16,
+  churn: 0.25,
+  contact: 350, // plus mou : les lettres s'enfoncent un peu, les bosses font le reste
+  contactDamping: 10,
+  friction: 2,
+  linearDamping: 3.5,
+  angularDamping: 3,
+  cursorRadius: 0.22,
+  // Mollesse
+  squish: 1, // part de l'enfoncement rendue en bosse
+  dentRadius: 0.35,
+  pokeDepth: 0.14,
+  pokeRadius: 0.4,
+  pokeDrag: 0.05, // entraînement de la matière par le geste
+  stretch: 0.12, // étirement selon la vitesse
+  stretchMax: 0.35,
+  flex: 1.6, // flexion sous la pression
+  softStiffness: 120,
+  softDamping: 5.5,
+  push: 35,
+  drag: 8,
+  hold: false, // fige l'amas, pour régler les matières
+};
+
+let pointerInside = false;
+function updatePointer(e) {
+  pointerInside = true;
+  pointer.set((e.clientX / innerWidth) * 2 - 1, -(e.clientY / innerHeight) * 2 + 1);
+  raycaster.setFromCamera(pointer, camera);
+  raycaster.ray.intersectPlane(plane, pointerWorld);
+}
+
+function setTangled(on) {
+  if (on === tangled) return;
+  tangled = on;
+  // Amas complètement défait : on repart de la pose de départ.
+  if (on && letters.every((l) => Math.abs(l.p) < 0.05)) physics.reset();
+  // Les lettres proches du curseur partent les premières.
+  const maxD = Math.max(...letters.map((l) => Math.abs(l.rest.x - pointerWorld.x)));
+  for (const l of letters) {
+    const d = Math.abs(l.rest.x - pointerWorld.x);
+    l.delay = on ? d * tuning.stagger : (maxD - d) * tuning.stagger * 0.55;
+  }
+}
+
+function hoverTest() {
+  if (tuning.hold) return;
+  // Entrée : sur le logo. Sortie : marge plus large (hystérésis), pour ne
+  // pas dénouer au moindre frôlement du bord.
+  const m = tangled ? 0.2 : 0.04;
+  const onLogo =
+    pointerWorld.x > bounds.min.x - m &&
+    pointerWorld.x < bounds.max.x + m &&
+    pointerWorld.y > bounds.min.y - m &&
+    pointerWorld.y < bounds.max.y + m;
+  // Une fois formé, l'amas reste tant que le curseur est dessus (ou tout près).
+  const onHeap =
+    tangled &&
+    letters.some((l) => Math.hypot(l.mesh.position.x - pointerWorld.x, l.mesh.position.y - pointerWorld.y) < l.body.radius + 0.3);
+  setTangled(onLogo || onHeap);
+}
+
+addEventListener('pointermove', (e) => {
+  if (e.pointerType === 'touch') return;
+  updatePointer(e);
+  hoverTest();
+});
+document.documentElement.addEventListener('pointerleave', () => {
+  pointerInside = false;
+  if (!tuning.hold) setTangled(false);
+});
+canvas.addEventListener('pointerdown', (e) => {
+  if (e.pointerType !== 'touch') return;
+  updatePointer(e);
+  setTangled(!tangled);
+});
+
+// ---------------------------------------------------------------- cadrage
+
+function resize() {
+  const w = innerWidth;
+  const h = innerHeight;
+  renderer.setSize(w, h, false);
+  backdropUniforms.uSize.value.set(w, h);
+  camera.aspect = w / h;
+  const fit = new THREE.Vector2(bounds.max.x - bounds.min.x + 0.9, 3.4);
+  const t = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
+  camera.userData.distance = Math.max(fit.y / 2 / t, fit.x / 2 / (t * camera.aspect));
+  camera.updateProjectionMatrix();
+}
+addEventListener('resize', resize);
+resize();
+
+// ---------------------------------------------------------------- boucle
+
+const timer = new THREE.Timer();
+const tmpQ = new THREE.Quaternion();
+const tmpV = new THREE.Vector3();
+let time = 0;
+
+const invMatrix = new THREE.Matrix4();
+const invQ = new THREE.Quaternion();
+const proxyW = new THREE.Vector3();
+
+/** Bosses de contact et pression du curseur, ramenées dans le repère de la lettre. */
+function soften(l, dt) {
+  const u = l.uniforms;
+  l.mesh.updateMatrixWorld();
+  invMatrix.copy(l.mesh.matrixWorld).invert();
+  invQ.copy(l.mesh.quaternion).invert();
+  const s = l.mesh.scale.x;
+  const engaged = Math.min(Math.max(l.p, 0), 1);
+
+  l.contacts.forEach((c, j) => {
+    const dent = l.dents[j];
+    // Plafond : au-delà, la bosse creuserait la lettre au lieu de l'aplatir.
+    spring(dent, c.weight > 0 ? Math.min(c.depth * tuning.squish, tuning.dentRadius * 0.28) * engaged : 0, dt);
+    if (j >= u.uDent.value.length) return;
+    if (c.weight > 0) {
+      tmpV.copy(c.point).applyMatrix4(invMatrix);
+      u.uDent.value[j].set(tmpV.x, tmpV.y, tmpV.z, tuning.dentRadius / s);
+      u.uDentN.value[j].copy(c.normal).applyQuaternion(invQ);
+    }
+    u.uDentN.value[j].setLength(Math.max(dent.d, -0.02) / s);
+  });
+
+  // Curseur : la lettre la plus proche du rayon s'enfonce sous lui.
+  let near = Infinity;
+  if (!reducedMotion && pointerInside) {
+    for (const pr of l.proxies) {
+      deform(proxyW, pr.p, u.uBend.value, u.uBendAngle.value, u.uTwist.value).applyMatrix4(l.mesh.matrixWorld);
+      near = Math.min(near, raycaster.ray.distanceToPoint(proxyW) - (pr.r + l.extra) * s);
+    }
+  }
+  const press = near < tuning.pokeRadius * 0.5 ? 1 - Math.max(near, 0) / (tuning.pokeRadius * 0.5) : 0;
+  spring(l.poke, press * tuning.pokeDepth, dt);
+  u.uRayO.value.copy(raycaster.ray.origin).applyMatrix4(invMatrix);
+  u.uRayD.value.copy(raycaster.ray.direction).transformDirection(invMatrix);
+  u.uPoke.value.set(tuning.pokeRadius / s, l.poke.d / s);
+
+  // Le geste entraîne la matière sous le curseur.
+  tmpV.copy(cursor.velocity).multiplyScalar(tuning.pokeDrag * press).clampLength(0, 0.12).applyQuaternion(invQ);
+  u.uDrag.value.lerp(tmpV.divideScalar(s), 0.25);
+
+  // Étirement dans le sens du mouvement ; le ressort, en dépassant, écrase
+  // la lettre quand elle s'arrête : c'est la gelée.
+  const speed = l.velocity.length();
+  if (speed > 0.05) l.stretchDir.copy(l.velocity).normalize().applyQuaternion(invQ);
+  spring(l.stretch, reducedMotion ? 0 : Math.min(speed * tuning.stretch, tuning.stretchMax), dt);
+  u.uStretch.value.set(l.stretchDir.x, l.stretchDir.y, l.stretchDir.z, l.stretch.d);
+
+  // Flexion : la lettre plie sous le doigt et sous les lettres qui l'appuient.
+  const pressure = press + l.dents.reduce((sum, d) => sum + Math.max(d.d, 0), 0) * 6;
+  spring(l.flex, reducedMotion ? 0 : Math.min(pressure, 1.5) * tuning.flex * l.flexSign, dt);
+}
+
+const cursor = { origin: new THREE.Vector3(), dir: new THREE.Vector3(), velocity: new THREE.Vector3(), active: false, radius: 0.2 };
+const lastPointer = new THREE.Vector3();
+const identity = new THREE.Quaternion();
+
+function step(dt) {
+  time += dt;
+
+  // Curseur : rayon caméra, et vitesse lissée dans le plan du logo.
+  raycaster.setFromCamera(pointer, camera);
+  cursor.origin.copy(raycaster.ray.origin);
+  cursor.dir.copy(raycaster.ray.direction);
+  tmpV.subVectors(pointerWorld, lastPointer).divideScalar(Math.max(dt, 1e-3));
+  if (tmpV.length() > 30) tmpV.set(0, 0, 0); // entrée dans la fenêtre
+  cursor.velocity.lerp(tmpV, 0.3);
+  lastPointer.copy(pointerWorld);
+  cursor.active = tangled && !reducedMotion;
+  cursor.radius = tuning.cursorRadius;
+
+  if (tangled || letters.some((l) => Math.abs(l.p) > 0.01 || Math.abs(l.v) > 0.01)) {
+    physics.center.set(pointerWorld.x * tuning.follow, pointerWorld.y * tuning.follow, 0);
+    if (!tangled) physics.center.set(0, 0, 0);
+    physics.scale = tuning.heapScale;
+    physics.step(dt, cursor, { ...tuning, churn: reducedMotion ? 0 : tuning.churn * tuning.sway });
+  }
+
+  for (const l of letters) {
+    l.delay -= dt;
+    const target = tangled ? 1 : 0;
+    if (l.delay <= 0) {
+      // Ressort amorti : l'aller rebondit un peu, le retour tremble comme une gelée.
+      const k = tangled ? tuning.tangleStiffness : tuning.untangleStiffness;
+      const c = reducedMotion ? 2 * Math.sqrt(k) : tangled ? tuning.tangleDamping : tuning.untangleDamping;
+      const sub = 4;
+      for (let i = 0; i < sub; i++) {
+        const h = dt / sub;
+        l.v += (k * (target - l.p) - c * l.v) * h;
+        l.p += l.v * h;
+      }
+    }
+    const p = l.p;
+    const t = l.tangled;
+    const sway = reducedMotion ? 0 : Math.min(Math.max(p, 0), 1) * tuning.sway;
+
+    // Pose : du logo vers le corps simulé dans l'amas (extrapolé quand le
+    // ressort dépasse, d'où le rebond).
+    l.mesh.position.copy(l.rest).lerp(l.body.x, p);
+    l.mesh.quaternion.slerpQuaternions(identity, l.body.q, p);
+    l.mesh.scale.setScalar(1 + (tuning.heapScale - 1) * p);
+
+    const u = l.uniforms;
+    u.uTime.value = time;
+    soften(l, dt);
+    u.uBend.value = t.bend * p * (1 + Math.sin(time * 1.3 + l.phase) * 0.08 * sway) + l.flex.d;
+    u.uTwist.value = t.twist * p;
+    // Ondulation de surface : entretenue par les ressorts du logo et de la mollesse.
+    const agitation = Math.abs(l.v) + Math.abs(l.flex.v) * 0.5 + Math.abs(l.poke.v) * 8;
+    u.uJiggle.value = reducedMotion ? 0 : Math.min(agitation * tuning.jiggle, tuning.jiggle * 3);
+
+    // Poils : gravité + inertie (ils traînent derrière le mouvement), dans le
+    // repère local de la lettre.
+    tmpV.copy(l.mesh.position).sub(l.prev).divideScalar(Math.max(dt, 1e-3));
+    l.prev.copy(l.mesh.position);
+    l.velocity.lerp(tmpV, 0.15);
+    const def = MATERIALS[l.key];
+    l.drift
+      .set(0, -(def.drift || 0), 0)
+      .addScaledVector(l.velocity, -0.35 * Math.min(def.drift || 0, 0.6) * 2)
+      .applyQuaternion(tmpQ.copy(l.mesh.quaternion).invert());
+    u.uDrift.value.copy(l.drift);
+  }
+
+  // Caméra : légère parallaxe au curseur.
+  const px = THREE.MathUtils.clamp(pointer.x, -1, 1);
+  const py = THREE.MathUtils.clamp(pointer.y, -1, 1);
+  const d = camera.userData.distance;
+  camera.position.lerp(tmpV.set(px * 0.35, py * 0.2, d), 0.05);
+  camera.lookAt(0, 0, 0);
+}
+
+renderer.setAnimationLoop((now) => {
+  timer.update(now);
+  step(Math.min(timer.getDelta(), 1 / 30));
+  renderer.render(scene, camera);
+});
