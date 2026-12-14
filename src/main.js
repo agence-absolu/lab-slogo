@@ -155,8 +155,9 @@ function setLetterMaterial(l, key) {
   l.materials[key] ??= createMaterial(key, l.uniforms);
   l.mesh.material = l.materials[key];
   applyShells(l);
-  // Les poils comptent dans le volume : une lettre en fourrure prend plus de place.
-  l.extra = MATERIALS[key].shells ? (MATERIALS[key].furLen || 0) * 0.6 : 0;
+  // Les poils comptent un peu dans le volume, mais se tassent au contact :
+  // seul un quart de leur longueur compte.
+  l.extra = MATERIALS[key].shells ? (MATERIALS[key].furLen || 0) * 0.25 : 0;
 }
 
 function assign(keys) {
@@ -233,7 +234,7 @@ const tuning = {
   twist: 1.3,
   wave: 0.05,
   heapScale: 1.5, // les lettres grossissent en rejoignant l'amas
-  gravity: 7, // attraction constante vers le centre de l'amas, comme dans Squish
+  gravity: 9, // attraction constante vers le centre de l'amas, comme dans Squish
   leash: 0.7, // rayon (× taille dans l'amas) au-delà duquel une lettre est ramenée
   leashStiffness: 120,
   leashDamping: 25,
@@ -249,14 +250,14 @@ const tuning = {
   unlockRatio: 0.5,
   escape: 9,
   churn: 0.18,
-  contact: 650,
+  contact: 450, // plus bas : les lettres s'enfoncent un peu l'une dans l'autre (rendu en bosses) au lieu de rester à distance
   contactPoints: 12, // un contact compte au plus pour 12 couples de sphères : au-delà, l’amorti cumulé renvoie les lettres
-  slop: 0.015, // interpénétration tolérée (rendue en bosse)
+  slop: 0.025, // interpénétration tolérée (rendue en bosse)
   separation: 0.35, // part de l'excès corrigée à chaque sous-pas
   contactDamping: 10,
   friction: 2,
-  linearDamping: 3.5,
-  angularDamping: 3,
+  linearDamping: 2.6,
+  angularDamping: 2.3,
   cursorRadius: 0.22,
   // Mollesse
   // Préréglage « pâte molle, sans rebond »

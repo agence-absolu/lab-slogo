@@ -61,7 +61,7 @@ function halfThickness(d, depth, corner, puff) {
  * du trait, laissait dépasser les faces avant et arrière, et deux lettres
  * s'enfonçaient l'une dans l'autre sans se toucher.
  */
-export function makeProxies(geometry, spacing = 0.085, inflate = 0.014) {
+export function makeProxies(geometry, spacing = 0.085, inflate = 0.008) {
   const { samples, depth, corner = depth * 0.45, puff = 0 } = geometry.userData;
   const ridge = samples.filter((s) => s.d > 0.025);
   const chosen = [ridge[0]];
