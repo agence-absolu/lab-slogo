@@ -366,27 +366,48 @@ export const MATERIALS = {
   },
 
   softPlastic: {
-    label: 'Plastique souple',
+    label: 'Plastique souple translucide',
     shells: 0,
     make: () =>
+      // Translucide comme un bonbon gélifié : la lumière le traverse et se
+      // teinte selon l'épaisseur traversée.
       new THREE.MeshPhysicalMaterial({
         color: '#ffffff',
-        roughness: 1,
-        clearcoat: 0.35,
-        clearcoatRoughness: 0.3,
+        roughness: 0.18,
+        transmission: 0.95,
+        thickness: 0.4,
+        ior: 1.42,
+        attenuationColor: new THREE.Color('#5cc455'),
+        attenuationDistance: 0.6,
+        clearcoat: 0.6,
+        clearcoatRoughness: 0.2,
         sheen: 0.3,
         sheenColor: new THREE.Color('#d8ffd0'),
       }),
-    props: ['color', 'roughness', 'clearcoat', 'clearcoatRoughness', 'sheen'],
+    props: [
+      'color',
+      'roughness',
+      'transmission',
+      'thickness',
+      'ior',
+      'attenuationColor',
+      'attenuationDistance',
+      'clearcoat',
+      'clearcoatRoughness',
+      'sheen',
+    ],
     uniforms: {
       uTexScale: u(1.2, 0.2, 6, 'Texture : échelle', 0.05),
       uTexBump: u(0.35, 0, 2, 'Texture : relief', 0.01),
+      uTexTint: u(0.5, 0, 1, 'Texture : intensité de la teinte', 0.01),
       uColorMap: { value: tex(plasticColor, true), texture: true },
       uRoughMap: { value: tex(plasticRough), texture: true },
       uHeightMap: { value: tex(plasticHeight), texture: true },
     },
     fragment: {
-      color: /* glsl */ `diffuseColor.rgb *= sTri(uColorMap, uTexScale).rgb;`,
+      // La teinte filtre aussi la lumière transmise : dosée, pour que le fond
+      // transparaisse au lieu de virer au vert sombre.
+      color: /* glsl */ `diffuseColor.rgb *= mix(vec3(1.0), sTri(uColorMap, uTexScale).rgb, uTexTint);`,
       roughness: /* glsl */ `roughnessFactor *= sTri(uRoughMap, uTexScale).r;`,
       normal: /* glsl */ `normal = sBump(normal, sTri(uHeightMap, uTexScale).r, uTexBump);`,
     },
