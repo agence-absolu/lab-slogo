@@ -107,6 +107,53 @@ backdrop.frustumCulled = false;
 backdrop.renderOrder = -1;
 scene.add(backdrop);
 
+// Finition de l'image, d'après Squish : vignettage (coins assombris) et
+// grain animé, sur toute l'image, fond compris. Rendu en dernier, par-dessus
+// la scène, avec un mélange « dst × alpha + src » : alpha porte le
+// vignettage, src le grain. L'image est déjà encodée en sRGB à ce stade :
+// le vignettage, multiplicatif en linéaire chez Squish, est converti.
+const finishUniforms = { uVignette: { value: 0.35 }, uGrain: { value: 0.012 }, uTime: { value: 0 } };
+const finish = new THREE.Mesh(
+  new THREE.PlaneGeometry(2, 2),
+  new THREE.ShaderMaterial({
+    uniforms: finishUniforms,
+    vertexShader: /* glsl */ `
+      varying vec2 vUv;
+      void main() {
+        vUv = uv;
+        gl_Position = vec4(position.xy, 0.0, 1.0);
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform float uVignette;
+      uniform float uGrain;
+      uniform float uTime;
+      varying vec2 vUv;
+      float hash(vec2 p) {
+        return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453);
+      }
+      void main() {
+        vec2 d = vUv - 0.5;
+        float keep = 1.0 - clamp(uVignette * dot(d, d) * 1.4, 0.0, 0.5);
+        float n = hash(gl_FragCoord.xy + fract(uTime) * 61.0);
+        // Grain centré : la moitié de son amplitude est retirée par alpha.
+        gl_FragColor = vec4(vec3(n * uGrain), pow(keep, 1.0 / 2.2) * (1.0 - uGrain * 0.5));
+      }
+    `,
+    blending: THREE.CustomBlending,
+    blendSrc: THREE.OneFactor,
+    blendDst: THREE.SrcAlphaFactor,
+    blendEquation: THREE.AddEquation,
+    depthTest: false,
+    depthWrite: false,
+    transparent: true,
+    toneMapped: false,
+  }),
+);
+finish.frustumCulled = false;
+finish.renderOrder = 1000;
+scene.add(finish);
+
 // ---------------------------------------------------------------- lettres
 
 // Forme des lettres (unités SVG), réglable depuis le debugger.
@@ -463,6 +510,8 @@ const tuning = {
   // Fond, d'après Squish
   glow: 0.25, // halo lumineux derrière l’amas (0,45 dans Squish, sur fond sombre)
   shade: 0.2, // assombrissement du bas de l'écran
+  vignette: 0.35, // coins assombris (Squish : 0,35)
+  grain: 0.012, // grain animé (Squish : 0,012)
   shadow: 0.65, // intensité des ombres portées entre les lettres (0,65 dans Squish)
 };
 
@@ -792,6 +841,9 @@ function step(dt) {
   backdropUniforms.uGlow.value = tuning.glow;
   backdropUniforms.uShade.value = tuning.shade;
   key.shadow.intensity = tuning.shadow;
+  finishUniforms.uVignette.value = tuning.vignette;
+  finishUniforms.uGrain.value = reducedMotion ? 0 : tuning.grain;
+  finishUniforms.uTime.value = time;
 
   // Curseur : rayon caméra, et vitesse lissée dans le plan du logo.
   raycaster.setFromCamera(pointer, camera);
