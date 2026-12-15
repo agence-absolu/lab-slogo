@@ -512,6 +512,46 @@ export const MATERIALS = {
     },
   },
 
+  // Nacre, d'après Squish : un corps pâle éclairé normalement, légèrement
+  // teinté par un arc-en-ciel doux qui tourne avec l'angle de vue et glisse
+  // en bandes sur la lettre ; des reflets du studio irisés, surtout sur les
+  // bords, et un liseré pastel.
+  pearl: {
+    label: 'Nacre',
+    shells: 0,
+    make: () => new THREE.MeshStandardMaterial({ color: '#d8bfe0', metalness: 0, roughness: 0.6 }),
+    props: ['color', 'roughness'],
+    uniforms: {
+      uPearlCycle: u(1.4, 0, 6, 'Irisation : tours selon l’angle de vue', 0.05),
+      uPearlBands: u(0.8, 0, 4, 'Irisation : bandes sur la lettre', 0.05),
+      uPearlShift: u(0, 0, 1, 'Irisation : décalage de teinte', 0.01),
+      uPearlTint: u(0.35, 0, 1, 'Irisation : teinte du corps', 0.01),
+      uPearlReflect: u(1.4, 0, 4, 'Reflets du studio', 0.05),
+      uPearlBlur: u(0.16, 0, 1, 'Reflets : flou', 0.01),
+      uPearlWhite: u(0.35, 0, 1, 'Reflets : part de blanc', 0.01),
+      uPearlRim: u(0.35, 0, 2, 'Liseré pastel', 0.05),
+      uPearlDark: c('#020202', 'Studio : bas'),
+      uPearlLight: c('#121213', 'Studio : haut'),
+    },
+    fragment: {
+      output: /* glsl */ `
+        {
+          vec3 n = normalize(normal);
+          vec3 v = normalize(vViewPosition); // vers la caméra
+          float nv = max(dot(n, v), 1e-3);
+          vec3 rv = reflect(-v, n);
+          vec3 rw = normalize((vec4(rv, 0.0) * viewMatrix).xyz);
+          vec3 sheen = sFilm(nv * uPearlCycle + dot(vRest, vec3(0.7, 0.45, 0.3)) * uPearlBands + uPearlShift);
+          outgoingLight *= mix(vec3(1.0), sheen, uPearlTint);
+          float edge = 1.0 - nv;
+          outgoingLight += sStudio(rw, rv, uPearlBlur, uPearlDark, uPearlLight)
+            * mix(sheen, vec3(1.0), uPearlWhite) * (0.12 + 0.88 * edge * edge * edge) * uPearlReflect;
+          outgoingLight += diffuseColor.rgb * sheen * edge * edge * uPearlRim;
+        }
+      `,
+    },
+  },
+
   plastic: {
     label: 'Plastique translucide',
     shells: 0,
