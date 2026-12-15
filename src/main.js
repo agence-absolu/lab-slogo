@@ -158,6 +158,14 @@ for (const l of letters) {
   l.stretch = { d: 0, v: 0 };
   l.stretchDir = new THREE.Vector3(1, 0, 0);
   l.flex = { d: 0, v: 0 };
+  // Repeinte : gonflement de la lettre au changement de matière, et dates
+  // de son départ et de l'échange.
+  l.pop = { d: 0, v: 0 };
+  l.paintAt = null;
+  l.swapAt = null;
+  // Couleur : décalage de teinte, en fondu d'une valeur à l'autre.
+  l.hue = { from: 0, to: 0, start: -1 };
+  l.recolorAt = null;
   l.flexSign = random() < 0.5 ? -1 : 1;
 }
 
@@ -270,7 +278,7 @@ function assign(keys) {
  * Redistribue les matières, toutes différentes, prises parmi les sept : chaque
  * lettre change de matière.
  */
-function shuffle() {
+function nextKeys() {
   const before = letters.map((l) => l.key);
   let keys;
   do {
@@ -281,7 +289,40 @@ function shuffle() {
     }
     keys = keys.slice(0, letters.length);
   } while (keys.some((k, i) => k === before[i]));
-  assign(keys);
+  return keys;
+}
+
+/**
+ * Repeinte en vague, façon Squish : les lettres changent de matière l'une
+ * après l'autre, depuis la lettre cliquée (ou depuis le milieu). Chacune se
+ * rétracte, change de matière au creux du mouvement et regonfle en
+ * tremblant ; dans l'amas, elle reçoit aussi une petite poussée.
+ */
+/**
+ * Changement de couleurs au clic, en vague façon Squish : chaque lettre garde
+ * sa matière et prend une autre teinte (décalée d'au moins 60°), en fondu,
+ * avec le même petit gonflement que la repeinte.
+ */
+function recolor(origin) {
+  letters.forEach((l, i) => {
+    l.recolorAt = time + Math.abs(i - origin) * tuning.paintStagger;
+    const turn = (Math.PI / 3) * (1 + Math.random() * 4);
+    l.nextHue = (hueOf(l) + turn) % (Math.PI * 2);
+  });
+}
+
+function hueOf(l) {
+  const t = THREE.MathUtils.clamp((time - l.hue.start) / tuning.colorFade, 0, 1);
+  const e = t * t * (3 - 2 * t);
+  return l.hue.from + (l.hue.to - l.hue.from) * e;
+}
+
+function paint(origin = (letters.length - 1) / 2) {
+  const keys = nextKeys();
+  letters.forEach((l, i) => {
+    l.nextKey = keys[i];
+    l.paintAt = time + Math.abs(i - origin) * tuning.paintStagger;
+  });
 }
 
 // ---------------------------------------------------------------- interface
@@ -290,11 +331,11 @@ const param = new URLSearchParams(location.search);
 // ?m=fur force une seule matière sur tout le logo (pratique pour régler).
 assign(param.get('m') in MATERIALS ? [param.get('m')] : START);
 
-document.querySelector('.Stage-shuffle').addEventListener('click', shuffle);
+document.querySelector('.Stage-shuffle').addEventListener('click', () => paint());
 addEventListener('keydown', (e) => {
   if (e.code === 'Space' && !e.target.closest('button, input, select')) {
     e.preventDefault();
-    shuffle();
+    if (!e.repeat) paint();
   }
   if (e.code === 'KeyD' && !e.target.closest('input, select')) toggleDebug();
 });
@@ -386,6 +427,13 @@ const tuning = {
   pushSpeed: 1.5, // vitesse du curseur (unités/s) à partir de laquelle la poussée est entière
   drag: 2.5,
   cursorPoints: 6, // le curseur agit au plus sur l’équivalent de 6 sphères par lettre
+  // Repeinte en vague au clic, façon Squish
+  paintStagger: 0.07, // décalage entre deux lettres voisines (s)
+  pop: 2.2, // rétraction de la lettre avant le changement de matière
+  popStiffness: 170, // regonflement : ≈ 2 oscillations par seconde
+  popDamping: 7, // amorti faible : la lettre tremble en regonflant
+  kick: 1.2, // poussée donnée à la lettre repeinte, dans l'amas
+  colorFade: 0.55, // fondu d'une couleur à l'autre (s)
   // Saisie, façon Squish : on attrape une lettre et on l'étire.
   grabRadius: 1, // étendue de la matière entraînée autour du point saisi
   grabMax: 1.1, // étirement maxi
@@ -462,7 +510,31 @@ function pick() {
   return best;
 }
 
-function release() {
+// Clic court (sans glisser) sur une lettre : repeinte depuis cette lettre.
+let down = null;
+
+/** Lettre dont le centre est le plus proche du rayon du curseur. */
+function nearestLetter() {
+  let best = letters[0];
+  let bestD = Infinity;
+  for (const l of letters) {
+    const d = raycaster.ray.distanceToPoint(l.body.x);
+    if (d < bestD) {
+      bestD = d;
+      best = l;
+    }
+  }
+  return best;
+}
+
+function release(e) {
+  // Clic court : repeinte depuis la lettre cliquée, ou à défaut la plus
+  // proche du curseur (l'amas bouge : viser juste n'est pas exigé). Au
+  // doigt, seul un appui sur une lettre repeint.
+  if (down && e && Math.hypot(e.clientX - down.x, e.clientY - down.y) < 8 && performance.now() - down.t < 400) {
+    if (down.l || e.pointerType !== 'touch') recolor(letters.indexOf(down.l ?? nearestLetter()));
+  }
+  down = null;
   if (!grab) return;
   grab = null;
   document.documentElement.classList.remove('is-grabbing');
@@ -484,13 +556,14 @@ canvas.addEventListener('pointerdown', (e) => {
   updatePointer(e);
   // Dans l'amas, une lettre se saisit (au doigt aussi) ; ailleurs, le
   // toucher noue ou dénoue l'amas.
-  const hit = tangled && !reducedMotion && e.button === 0 ? pick() : null;
-  if (hit) {
+  const hit = e.button === 0 ? pick() : null;
+  down = { x: e.clientX, y: e.clientY, t: performance.now(), l: hit?.l };
+  if (hit && tangled && !reducedMotion) {
     grab = hit;
     canvas.setPointerCapture(e.pointerId);
     document.documentElement.classList.add('is-grabbing');
     e.preventDefault();
-  } else if (e.pointerType === 'touch') {
+  } else if (e.pointerType === 'touch' && !hit) {
     setTangled(!tangled);
   }
 });
@@ -773,10 +846,61 @@ function step(dt) {
     }
     const p = l.p;
 
+    // Repeinte : la lettre se rétracte, change de matière au creux du
+    // mouvement, puis regonfle en tremblant.
+    if (l.paintAt !== null && time >= l.paintAt) {
+      l.paintAt = null;
+      if (reducedMotion) {
+        setLetterMaterial(l, l.nextKey);
+        debug?.refresh();
+      } else {
+        l.pop.v -= tuning.pop;
+        l.swapAt = time + 0.09;
+        // Dans l'amas, une poussée vers l'extérieur et un peu de rotation.
+        if (tangled && l.heap > 0.5) {
+          tmpV.subVectors(l.body.x, physics.center).normalize();
+          l.body.v.addScaledVector(tmpV, tuning.kick);
+          l.body.w.x += (Math.random() - 0.5) * tuning.kick * 2;
+          l.body.w.y += (Math.random() - 0.5) * tuning.kick * 2;
+        }
+      }
+    }
+    if (l.recolorAt !== null && time >= l.recolorAt) {
+      l.recolorAt = null;
+      l.hue.from = hueOf(l);
+      l.hue.to = l.nextHue;
+      // Par le plus court chemin autour du cercle des teintes.
+      if (l.hue.to - l.hue.from > Math.PI) l.hue.to -= Math.PI * 2;
+      if (l.hue.from - l.hue.to > Math.PI) l.hue.to += Math.PI * 2;
+      l.hue.start = reducedMotion ? time - tuning.colorFade : time;
+      if (!reducedMotion) {
+        l.pop.v -= tuning.pop;
+        if (tangled && l.heap > 0.5) {
+          tmpV.subVectors(l.body.x, physics.center).normalize();
+          l.body.v.addScaledVector(tmpV, tuning.kick);
+        }
+      }
+    }
+    l.uniforms.uHue.value = hueOf(l);
+    if (l.swapAt !== null && time >= l.swapAt) {
+      l.swapAt = null;
+      setLetterMaterial(l, l.nextKey);
+      debug?.refresh();
+    }
+    {
+      const k = tuning.popStiffness;
+      const c = reducedMotion ? 2 * Math.sqrt(k) : tuning.popDamping;
+      const h = Math.min(dt, 0.05) / 3;
+      for (let i = 0; i < 3; i++) {
+        l.pop.v += (-k * l.pop.d - c * l.pop.v) * h;
+        l.pop.d += l.pop.v * h;
+      }
+    }
+
     // Pose : celle du corps simulé, logo compris.
     l.mesh.position.copy(l.body.x);
     l.mesh.quaternion.copy(l.body.q);
-    l.mesh.scale.setScalar(l.scale);
+    l.mesh.scale.setScalar(l.scale * (1 + l.pop.d));
 
     const u = l.uniforms;
     u.uTime.value = time;

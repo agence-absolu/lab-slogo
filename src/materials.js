@@ -169,6 +169,15 @@ varying float vFinU;
 varying vec3 vFinN;
 #endif
 uniform float uTime;
+uniform float uHue; // décalage de teinte de la lettre (repeinte au clic), en radians
+// Rotation de teinte autour de l'axe des gris : la matière garde ses
+// nuances, ses reflets et sa luminosité, seule la couleur change.
+vec3 slogoHue(vec3 c, float a) {
+  if (abs(a) < 1e-4) return c;
+  const vec3 k = vec3(0.57735);
+  float ca = cos(a);
+  return max(c * ca + cross(k, c) * sin(a) + k * dot(k, c) * (1.0 - ca), 0.0);
+}
 uniform float uDensity;
 varying vec3 vRest;
 varying vec3 vRestN;
@@ -825,6 +834,7 @@ export function letterUniforms() {
     uSmear: { value: new THREE.Vector3() },
     uGrabAt: { value: new THREE.Vector4(0, 0, 0, 1) },
     uGrab: { value: new THREE.Vector3() },
+    uHue: { value: 0 },
     uStretch: { value: new THREE.Vector4(1, 0, 0, 0) },
   };
 }
@@ -854,7 +864,7 @@ export function createMaterial(key, uniforms, fin = false) {
       .replace('#include <color_fragment>', `#include <color_fragment>\n${f.color || ''}`)
       .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>\n${f.roughness || ''}`)
       .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>\n${f.normal || ''}`)
-      .replace('#include <opaque_fragment>', `${f.output || ''}\n#include <opaque_fragment>`);
+      .replace('#include <opaque_fragment>', `${f.output || ''}\noutgoingLight = slogoHue(outgoingLight, uHue);\n#include <opaque_fragment>`);
   };
   material.customProgramCacheKey = () => `slogo-${key}${fin ? '-fin' : ''}`;
   return material;

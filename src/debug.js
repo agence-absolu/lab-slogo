@@ -113,6 +113,12 @@ export function createDebug({ letters, tuning, shape, rebuildShape, setLetterMat
   phys.add(tuning, 'grabDamping', 0.5, 40, 0.5).name('Saisie : amorti (gelée)');
   phys.add(tuning, 'grabPull', 0, 200, 1).name('Saisie : entraînement de la lettre');
   phys.add(tuning, 'grabPullDamping', 0, 40, 0.5).name('Saisie : amorti de l\'entraînement');
+  phys.add(tuning, 'paintStagger', 0, 0.3, 0.005).name('Repeinte : décalage entre lettres');
+  phys.add(tuning, 'pop', 0, 6, 0.1).name('Repeinte : rétraction');
+  phys.add(tuning, 'popStiffness', 20, 600, 5).name('Repeinte : raideur du regonflement');
+  phys.add(tuning, 'popDamping', 0.5, 40, 0.5).name('Repeinte : amorti (tremblement)');
+  phys.add(tuning, 'colorFade', 0, 2, 0.05).name('Couleurs : durée du fondu');
+  phys.add(tuning, 'kick', 0, 5, 0.05).name('Repeinte : poussée dans l\'amas');
   phys.add(tuning, 'stretch', 0, 0.5, 0.005).name('Mollesse : étirement (vitesse)');
   phys.add(tuning, 'stretchMax', 0, 0.8, 0.01).name('Mollesse : étirement maxi');
   phys.add(tuning, 'flex', 0, 5, 0.05).name('Mollesse : flexion');
