@@ -111,6 +111,8 @@ export function createDebug({ letters, tuning, shape, rebuildShape, setLetterMat
   phys.add(tuning, 'grabFollow', 50, 1500, 10).name('Saisie : suivi de la main');
   phys.add(tuning, 'grabStiffness', 20, 600, 5).name('Saisie : raideur du retour');
   phys.add(tuning, 'grabDamping', 0.5, 40, 0.5).name('Saisie : amorti (gelée)');
+  phys.add(tuning, 'grabPull', 0, 200, 1).name('Saisie : entraînement de la lettre');
+  phys.add(tuning, 'grabPullDamping', 0, 40, 0.5).name('Saisie : amorti de l\'entraînement');
   phys.add(tuning, 'stretch', 0, 0.5, 0.005).name('Mollesse : étirement (vitesse)');
   phys.add(tuning, 'stretchMax', 0, 0.8, 0.01).name('Mollesse : étirement maxi');
   phys.add(tuning, 'flex', 0, 5, 0.05).name('Mollesse : flexion');

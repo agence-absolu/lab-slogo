@@ -317,11 +317,14 @@ export class Heap {
         // l'amas, seulement la bousculer.
         tmp.subVectors(b.x, this.center);
         const reach = tmp.length();
-        const leash = t.leash * t.heapScale;
+        // Lettre tirée à la main (et juste lâchée) : laisse allongée et plus
+        // souple, pour qu'on puisse l'écarter de l'amas.
+        const slack = l.slack ?? 0;
+        const leash = t.leash * t.heapScale * (1 + 0.6 * slack);
         if (reach > leash && heap > 0.98) {
           tmp.divideScalar(reach);
           const out = b.v.dot(tmp);
-          b.f.addScaledVector(tmp, -(reach - leash) * t.leashStiffness - Math.max(out, 0) * t.leashDamping);
+          b.f.addScaledVector(tmp, -(reach - leash) * t.leashStiffness * (1 - 0.7 * slack) - Math.max(out, 0) * t.leashDamping * (1 - 0.7 * slack));
         }
         // Brassage lent, pour que l'amas vive sans curseur.
         b.t.x += Math.sin(this.time * 0.6 + l.phase) * t.churn * heap;
@@ -505,16 +508,29 @@ export class Heap {
         }
       }
 
+      // Saisie : un ressort tire le point saisi vers la main. Appliqué en ce
+      // point, il fait aussi pivoter la lettre, qui pend au bout des doigts.
+      // L'écart restant se voit en étirement (main.js).
+      const g = t.grab;
+      if (g) {
+        const b = g.l.body;
+        const anchor = tmp.copy(g.at).multiplyScalar(g.l.scale).applyQuaternion(b.q).add(b.x);
+        const pv = this.pointVelocity(velA, b, anchor);
+        force.subVectors(g.target, anchor).multiplyScalar(t.grabPull).addScaledVector(pv, -t.grabPullDamping);
+        this.applyForce(b, anchor.clone(), force);
+      }
+
       for (const l of this.letters) {
         const b = l.body;
         b.v.addScaledVector(b.f, h / mass).multiplyScalar(Math.exp(-t.linearDamping * h));
         b.w.addScaledVector(b.t, h / inertia).multiplyScalar(Math.exp(-t.angularDamping * h));
         if (b.w.length() > 6) b.w.setLength(6);
-        if (b.v.length() > t.maxSpeed) b.v.setLength(t.maxSpeed);
+        const maxSpeed = t.maxSpeed * (g && g.l === l ? 2.5 : 1);
+        if (b.v.length() > maxSpeed) b.v.setLength(maxSpeed);
         b.x.addScaledVector(b.v, h);
         // Butée : la laisse ne s'étire pas au-delà de 30 %.
         tmp.subVectors(b.x, this.center);
-        const limit = t.leash * t.heapScale * 1.3;
+        const limit = t.leash * t.heapScale * 1.3 * (1 + 1.2 * (l.slack ?? 0));
         if (l.heap > 0.98 && tmp.length() > limit) {
           tmp.setLength(limit);
           b.x.copy(this.center).add(tmp);

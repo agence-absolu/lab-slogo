@@ -392,6 +392,8 @@ const tuning = {
   grabFollow: 500, // raideur du suivi de la main (élevée : la matière colle au geste)
   grabStiffness: 160, // retour au lâcher : ≈ 2 oscillations par seconde
   grabDamping: 4.5, // amorti faible : la lettre revient en gelée
+  grabPull: 45, // ressort qui entraîne la lettre vers la main
+  grabPullDamping: 6, // son amorti : la lettre suit sans fouetter
   hold: false, // fige l'amas, pour régler les matières
   // Fond, d'après Squish
   glow: 0.25, // halo lumineux derrière l’amas (0,45 dans Squish, sur fond sombre)
@@ -440,6 +442,7 @@ function hoverTest() {
 // profondeur sur le rayon, gardée pendant tout le geste.
 let grab = null;
 const pickW = new THREE.Vector3();
+const grabTarget = new THREE.Vector3();
 
 /** Lettre sous le curseur, et le point saisi : la sphère la plus proche de la caméra. */
 function pick() {
@@ -744,7 +747,14 @@ function step(dt) {
     physics.resting = false;
     physics.center.set(pointerWorld.x * tuning.follow, pointerWorld.y * tuning.follow, 0);
     if (!tangled) physics.center.set(0, 0, 0);
-    physics.step(dt, cursor, { ...tuning, forming: tangled, churn: reducedMotion ? 0 : tuning.churn * tuning.sway });
+    // Lettre saisie : cible à la profondeur de la prise, sur le rayon.
+    // Sa laisse se relâche pendant la saisie et se retend après le lâcher.
+    for (const l of letters) {
+      const held = grab && grab.l === l;
+      l.slack = held ? 1 : Math.max((l.slack ?? 0) - dt * 0.8, 0);
+    }
+    const held = grab && { l: grab.l, at: grab.at, target: grabTarget.copy(raycaster.ray.origin).addScaledVector(raycaster.ray.direction, grab.depth) };
+    physics.step(dt, cursor, { ...tuning, grab: held, forming: tangled, churn: reducedMotion ? 0 : tuning.churn * tuning.sway });
   }
 
   for (const l of letters) {
