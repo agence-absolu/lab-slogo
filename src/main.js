@@ -151,6 +151,10 @@ for (const l of letters) {
   l.smearV = new THREE.Vector3();
   l.smearTarget = new THREE.Vector3();
   l.smearAt = null;
+  // Saisie : étirement local de la matière et sa vitesse.
+  l.grab = new THREE.Vector3();
+  l.grabV = new THREE.Vector3();
+  l.grabTarget = new THREE.Vector3();
   l.stretch = { d: 0, v: 0 };
   l.stretchDir = new THREE.Vector3(1, 0, 0);
   l.flex = { d: 0, v: 0 };
@@ -382,6 +386,12 @@ const tuning = {
   pushSpeed: 1.5, // vitesse du curseur (unités/s) à partir de laquelle la poussée est entière
   drag: 2.5,
   cursorPoints: 6, // le curseur agit au plus sur l’équivalent de 6 sphères par lettre
+  // Saisie, façon Squish : on attrape une lettre et on l'étire.
+  grabRadius: 1, // étendue de la matière entraînée autour du point saisi
+  grabMax: 1.1, // étirement maxi
+  grabFollow: 500, // raideur du suivi de la main (élevée : la matière colle au geste)
+  grabStiffness: 160, // retour au lâcher : ≈ 2 oscillations par seconde
+  grabDamping: 4.5, // amorti faible : la lettre revient en gelée
   hold: false, // fige l'amas, pour régler les matières
   // Fond, d'après Squish
   glow: 0.25, // halo lumineux derrière l’amas (0,45 dans Squish, sur fond sombre)
@@ -408,7 +418,7 @@ function setTangled(on) {
 }
 
 function hoverTest() {
-  if (tuning.hold) return;
+  if (tuning.hold || grab) return;
   // Entrée : sur le logo. Sortie : marge plus large (hystérésis), pour ne
   // pas dénouer au moindre frôlement du bord.
   const m = tangled ? 0.2 : 0.04;
@@ -424,20 +434,65 @@ function hoverTest() {
   setTangled(onLogo || onHeap);
 }
 
+// ---------------------------------------------------------------- saisie
+
+// Lettre saisie : point saisi (repère local, lettre déformée) et
+// profondeur sur le rayon, gardée pendant tout le geste.
+let grab = null;
+const pickW = new THREE.Vector3();
+
+/** Lettre sous le curseur, et le point saisi : la sphère la plus proche de la caméra. */
+function pick() {
+  let best = null;
+  for (const l of letters) {
+    const u = l.uniforms;
+    const s = l.mesh.scale.x;
+    l.mesh.updateMatrixWorld();
+    for (const pr of l.proxies) {
+      deform(proxyW, pr.p, u);
+      pickW.copy(proxyW).applyMatrix4(l.mesh.matrixWorld);
+      if (raycaster.ray.distanceToPoint(pickW) > (pr.r + l.extra) * s) continue;
+      const depth = pickW.sub(raycaster.ray.origin).dot(raycaster.ray.direction);
+      if (!best || depth < best.depth) best = { l, at: proxyW.clone(), depth };
+    }
+  }
+  return best;
+}
+
+function release() {
+  if (!grab) return;
+  grab = null;
+  document.documentElement.classList.remove('is-grabbing');
+  hoverTest();
+}
+
 addEventListener('pointermove', (e) => {
-  if (e.pointerType === 'touch') return;
+  if (e.pointerType === 'touch' && !grab) return;
   updatePointer(e);
   hoverTest();
+  // Main ouverte au-dessus d'une lettre de l'amas : elle s'attrape.
+  if (!grab && e.pointerType !== 'touch') canvas.classList.toggle('is-grabbable', tangled && !!pick());
 });
 document.documentElement.addEventListener('pointerleave', () => {
   pointerInside = false;
-  if (!tuning.hold) setTangled(false);
+  if (!tuning.hold && !grab) setTangled(false);
 });
 canvas.addEventListener('pointerdown', (e) => {
-  if (e.pointerType !== 'touch') return;
   updatePointer(e);
-  setTangled(!tangled);
+  // Dans l'amas, une lettre se saisit (au doigt aussi) ; ailleurs, le
+  // toucher noue ou dénoue l'amas.
+  const hit = tangled && !reducedMotion && e.button === 0 ? pick() : null;
+  if (hit) {
+    grab = hit;
+    canvas.setPointerCapture(e.pointerId);
+    document.documentElement.classList.add('is-grabbing');
+    e.preventDefault();
+  } else if (e.pointerType === 'touch') {
+    setTangled(!tangled);
+  }
 });
+canvas.addEventListener('pointerup', release);
+canvas.addEventListener('pointercancel', release);
 
 // ---------------------------------------------------------------- cadrage
 
@@ -516,7 +571,7 @@ function soften(l, dt) {
       }
     });
   }
-  const raw = near < tuning.touchRadius * 0.5 ? 1 - Math.max(near, 0) / (tuning.touchRadius * 0.5) : 0;
+  const raw = !grab && near < tuning.touchRadius * 0.5 ? 1 - Math.max(near, 0) / (tuning.touchRadius * 0.5) : 0;
   // Contact lissé : la sphère la plus proche change d'une image à l'autre.
   l.press = (l.press ?? 0) + (raw - (l.press ?? 0)) * Math.min(dt * 10, 1);
   const press = l.press;
@@ -552,6 +607,33 @@ function soften(l, dt) {
   if (l.smearAt) u.uSmearAt.value.set(l.smearAt.x, l.smearAt.y, l.smearAt.z, tuning.smearRadius / s);
   u.uSmear.value.copy(l.smear);
 
+  // Saisie : la matière autour du point saisi rejoint la main (à la même
+  // profondeur qu'à la prise), dans la limite de grabMax. Au lâcher, elle
+  // revient par un ressort peu amorti : la lettre tremble comme une gelée.
+  const held = grab && grab.l === l;
+  if (held) {
+    // Point saisi tel qu'il serait sans l'étirement.
+    tmpV.copy(grab.at).applyMatrix4(l.mesh.matrixWorld);
+    proxyW.copy(raycaster.ray.origin).addScaledVector(raycaster.ray.direction, grab.depth).sub(tmpV);
+    l.grabTarget.copy(proxyW.clampLength(0, tuning.grabMax)).applyQuaternion(invQ).divideScalar(s);
+    u.uGrabAt.value.set(grab.at.x, grab.at.y, grab.at.z, tuning.grabRadius / s);
+  } else {
+    l.grabTarget.set(0, 0, 0);
+  }
+  {
+    const k = held ? tuning.grabFollow : tuning.grabStiffness;
+    const c = held || reducedMotion ? 2 * Math.sqrt(k) : tuning.grabDamping;
+    const h = Math.min(dt, 0.05) / 4;
+    for (let i = 0; i < 4; i++) {
+      l.grabV.x += (k * (l.grabTarget.x - l.grab.x) - c * l.grabV.x) * h;
+      l.grabV.y += (k * (l.grabTarget.y - l.grab.y) - c * l.grabV.y) * h;
+      l.grabV.z += (k * (l.grabTarget.z - l.grab.z) - c * l.grabV.z) * h;
+      l.grab.addScaledVector(l.grabV, h);
+    }
+    if (!held && l.grab.lengthSq() < 1e-8 && l.grabV.lengthSq() < 1e-8) l.grab.set(0, 0, 0);
+  }
+  u.uGrab.value.copy(l.grab);
+
   // Étirement dans le sens du mouvement ; le ressort, en dépassant, écrase
   // la lettre quand elle s'arrête : c'est la gelée.
   const speed = l.velocity.length();
@@ -580,7 +662,7 @@ function writhe(l, p, dt) {
   const engaged = reducedMotion ? 0 : p;
   // Agitation : vitesse, traînée du curseur, contacts.
   const agitation = Math.min(
-    l.velocity.length() * 0.4 + l.smear.length() * l.mesh.scale.x * 6 + l.dents.reduce((s, d) => s + Math.max(d.d, 0), 0) * 4,
+    l.velocity.length() * 0.4 + l.smear.length() * l.mesh.scale.x * 6 + l.grab.length() * l.mesh.scale.x * 1.5 + l.dents.reduce((s, d) => s + Math.max(d.d, 0), 0) * 4,
     1,
   );
   l.agitation = (l.agitation ?? 0) + (agitation - (l.agitation ?? 0)) * Math.min(dt * 3, 1);
@@ -624,7 +706,7 @@ function step(dt) {
   if (tmpV.length() > 30) tmpV.set(0, 0, 0); // entrée dans la fenêtre
   cursor.velocity.lerp(tmpV, 0.3);
   lastPointer.copy(pointerWorld);
-  cursor.active = tangled && !reducedMotion;
+  cursor.active = tangled && !reducedMotion && !grab;
   cursor.radius = tuning.cursorRadius;
 
   // Les corps sont simulés pendant tout le trajet, du logo à l'amas et

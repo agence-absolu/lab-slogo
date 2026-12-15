@@ -31,6 +31,16 @@ export function deform(out, p, u) {
   const u3 = uu * sinc - z2 * Math.sin(ph);
   const z3 = 0.5 * uu * ph * sh * sh + z2 * Math.cos(ph);
   out.set(dx * u3 - dy * v2, dy * u3 + dx * v2, z3);
+  // Étirement de la saisie, comme slogoSoft : les collisions suivent la
+  // partie étirée.
+  const ga = u.uGrabAt.value;
+  const gd = u.uGrab.value;
+  if (gd.lengthSq() > 1e-8) {
+    const r = Math.hypot(out.x - ga.x, out.y - ga.y, out.z - ga.z) / ga.w;
+    const sm = r >= 1 ? 0 : r * r * (3 - 2 * r);
+    const g = (1 - sm) ** 2;
+    out.addScaledVector(gd, g);
+  }
   // Étirement / écrasement, comme slogoSoft : la physique voit la lettre
   // telle qu'elle est dessinée.
   const s = u.uStretch.value;

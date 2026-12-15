@@ -49,6 +49,8 @@ uniform vec4 uDent[SLOGO_DENTS];
 uniform vec3 uDentN[SLOGO_DENTS];
 uniform vec4 uSmearAt; // point d'appui du curseur (xyz local), rayon (w)
 uniform vec3 uSmear;   // déplacement de la matière sous le curseur (local)
+uniform vec4 uGrabAt;  // point saisi (xyz local), portée (w)
+uniform vec3 uGrab;    // étirement de la matière saisie (local)
 uniform vec4 uStretch; // étirement : direction (xyz), quantité (w, négatif = écrasement)
 attribute vec2 aLogo;
 varying vec3 vRest;
@@ -103,6 +105,10 @@ vec3 slogoSoft(vec3 p) {
   // douce (pas de pli à la limite de la zone).
   float w = 1.0 - smoothstep(0.0, uSmearAt.w, length(p - uSmearAt.xyz));
   p += uSmear * (w * w * (3.0 - 2.0 * w));
+  // Saisie, façon Squish : la matière autour du point saisi suit la main,
+  // de moins en moins loin de lui ; la lettre s'étire comme une pâte.
+  float g = 1.0 - smoothstep(0.0, uGrabAt.w, length(p - uGrabAt.xyz));
+  p += uGrab * (g * g);
   // Écrasement / étirement à volume à peu près constant.
   float s = uStretch.w;
   if (abs(s) > 1e-4) {
@@ -817,6 +823,8 @@ export function letterUniforms() {
     uDentN: { value: Array.from({ length: 6 }, () => new THREE.Vector3()) },
     uSmearAt: { value: new THREE.Vector4(0, 0, 0, 0.5) },
     uSmear: { value: new THREE.Vector3() },
+    uGrabAt: { value: new THREE.Vector4(0, 0, 0, 1) },
+    uGrab: { value: new THREE.Vector3() },
     uStretch: { value: new THREE.Vector4(1, 0, 0, 0) },
   };
 }

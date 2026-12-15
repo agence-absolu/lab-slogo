@@ -46,6 +46,16 @@ body {
     height: 100%;
     touch-action: manipulation;
     width: 100%;
+
+    // Saisie d'une lettre de l'amas : main ouverte au survol, fermée en tirant.
+    &.is-grabbable {
+      cursor: grab;
+    }
+
+    .is-grabbing & {
+      cursor: grabbing;
+      touch-action: none;
+    }
   }
 
   &-hint {
