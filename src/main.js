@@ -23,11 +23,15 @@ const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
 // Au moins 1,5 pixel de calcul par point, comme Squish : sur un écran
 // standard, l'image est calculée plus fine puis réduite (contours lissés,
 // poils moins pixellisés). Au plus 2, pour la performance.
+// Écran tactile (téléphone, tablette) : pas de survol, carte graphique plus
+// modeste. Gestes et rendu y sont adaptés (voir TOUCH plus bas).
+const TOUCH = matchMedia('(hover: none) and (pointer: coarse)').matches;
+
 // Densité fixe de 1,5 pixel par point : compromis entre netteté et fluidité
 // (à 2, les poils en couches saturaient la carte graphique). La résolution
 // adaptative ci-dessous reste disponible (ADAPTIVE), mais chacun de ses
 // changements figeait l'image un instant.
-const MAX_RATIO = 1.5;
+const MAX_RATIO = TOUCH ? 1 : 1.5; // tactile : version allégée
 const ADAPTIVE = false;
 renderer.setPixelRatio(MAX_RATIO);
 // Tone mapping neutre (Khronos PBR Neutral), comme Squish : ACES ternissait
@@ -53,7 +57,7 @@ key.position.set(-0.5, 0.82, 0.55).multiplyScalar(8);
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 key.castShadow = true;
-key.shadow.mapSize.set(2048, 2048);
+key.shadow.mapSize.setScalar(TOUCH ? 1024 : 2048);
 key.shadow.bias = -0.0004;
 key.shadow.normalBias = 0.025;
 Object.assign(key.shadow.camera, { left: -3.6, right: 3.6, top: 3.6, bottom: -3.6, near: 1, far: 16 });
@@ -395,8 +399,10 @@ function makeFins(geometry) {
 
 function applyShells(l) {
   const def = MATERIALS[l.key];
-  l.mesh.count = Math.min(def.shells, MAX_SHELLS) + 1;
-  l.uniforms.uShells.value = Math.min(def.shells, MAX_SHELLS);
+  // Tactile : 60 % des couches de poils (même longueur, poils un peu moins fournis).
+  const shells = Math.min(TOUCH ? Math.round(def.shells * 0.6) : def.shells, MAX_SHELLS);
+  l.mesh.count = shells + 1;
+  l.uniforms.uShells.value = shells;
   l.uniforms.uFurLen.value = def.furLen || 0;
   l.uniforms.uDensity.value = def.density || 100;
 }
@@ -478,6 +484,11 @@ const param = new URLSearchParams(location.search);
 assign(param.get('m') in MATERIALS ? [param.get('m')] : START);
 
 document.querySelector('.Stage-shuffle').addEventListener('click', () => paint());
+// Tactile : pas de survol ni de barre d'espace, le texte d'aide le dit.
+if (TOUCH) {
+  document.querySelector('.Stage-hint').textContent =
+    'Touchez le logo · Attrapez une lettre · Touchez une lettre pour changer les couleurs';
+}
 addEventListener('keydown', (e) => {
   if (e.code === 'Space' && !e.target.closest('button, input, select')) {
     e.preventDefault();
@@ -493,7 +504,7 @@ async function toggleDebug() {
     return;
   }
   const { createDebug } = await import('./debug.js');
-  debug = createDebug({ letters, tuning, shape, rebuildShape, setLetterMaterial, applyShells, assign, setTangled, replayIntro });
+  debug = createDebug({ keys: START, letters, tuning, shape, rebuildShape, setLetterMaterial, applyShells, assign, setTangled, replayIntro });
 }
 if (param.has('debug')) toggleDebug();
 
@@ -606,6 +617,8 @@ const tuning = {
   autoFrame: true,
   frameMargin: 1, // marge autour de l'amas (1 = l'amas touche le bord)
   frameSpeed: 2, // vitesse de recadrage (s⁻¹)
+  autoForm: 3.5, // tactile : s sans geste avant que l'amas se forme tout seul
+  autoHold: 7, // tactile : s sans geste avant qu'il se dénoue
   orbitReach: 0.9, // distance à l'amas en deçà de laquelle on peut le faire tourner sans le dénouer
   orbitGrace: 0.6, // délai avant de dénouer l'amas quand le curseur en sort de peu (s)
   ao: 0.8, // occlusion ambiante : creux et contacts entre lettres assombris
@@ -624,10 +637,14 @@ function updatePointer(e) {
 function setTangled(on) {
   if (on === tangled) return;
   tangled = on;
-  // Les lettres proches du curseur partent les premières.
-  const maxD = Math.max(...letters.map((l) => Math.abs(l.rest.x - pointerWorld.x)));
+  lastChange = time;
+  // Les lettres proches du curseur partent les premières. Sans curseur
+  // connu (démonstration automatique au doigt), depuis le milieu : la
+  // position par défaut, loin hors champ, retardait le départ de 9 s.
+  const from = Math.abs(pointerWorld.x) > 20 ? 0 : pointerWorld.x;
+  const maxD = Math.max(...letters.map((l) => Math.abs(l.rest.x - from)));
   for (const l of letters) {
-    const d = Math.abs(l.rest.x - pointerWorld.x);
+    const d = Math.abs(l.rest.x - from);
     l.delay = on ? d * tuning.stagger : (maxD - d) * tuning.stagger * 0.55;
   }
 }
@@ -661,6 +678,20 @@ function hoverTest() {
     setTangled(false);
   }
 }
+/*
+ * Tactile : démonstration automatique. Sans geste, l'amas se forme au bout
+ * de quelques secondes, vit un moment, puis se dénoue, en boucle : on voit
+ * l'animation sans rien toucher. Le moindre geste repousse l'échéance.
+ */
+let lastTouch = 0; // dernier geste au doigt
+let lastChange = 0; // dernier nouement ou dénouement
+function autoplay() {
+  if (!TOUCH || tuning.hold || grab || orbit || introRunning()) return;
+  const quiet = time - Math.max(lastTouch, lastChange);
+  if (!tangled && quiet > tuning.autoForm) setTangled(true);
+  else if (tangled && quiet > tuning.autoHold) setTangled(false);
+}
+
 let leaveAt = null; // date du dénouement différé (curseur tout près de l'amas)
 
 // Intro : date de départ (rejouable depuis le debugger).
@@ -730,12 +761,15 @@ function nearestLetter() {
 
 function release(e) {
   // Clic court : repeinte depuis la lettre cliquée, ou à défaut la plus
-  // proche du curseur (l'amas bouge : viser juste n'est pas exigé). Au
-  // doigt, seul un appui sur une lettre repeint.
-  // Au doigt, un appui bref sur le fond noue ou dénoue l'amas.
+  // proche du curseur (l'amas bouge : viser juste n'est pas exigé).
+  // Au doigt, sans survol : toucher le logo (ou le fond) forme l'amas ;
+  // dans l'amas, toucher une lettre change les couleurs, toucher le fond le
+  // dénoue.
   if (down && e && Math.hypot(e.clientX - down.x, e.clientY - down.y) < 8 && performance.now() - down.t < 400) {
-    if (down.l || e.pointerType !== 'touch') recolor(letters.indexOf(down.l ?? nearestLetter()));
-    else setTangled(!tangled);
+    if (e.pointerType !== 'touch') recolor(letters.indexOf(down.l ?? nearestLetter()));
+    else if (!down.wasTangled) setTangled(true);
+    else if (down.l) recolor(letters.indexOf(down.l));
+    else setTangled(false);
   }
   down = null;
   view.idle = 0;
@@ -764,7 +798,10 @@ addEventListener('pointermove', (e) => {
   // Main ouverte au-dessus d'une lettre de l'amas : elle s'attrape.
   if (!grab && e.pointerType !== 'touch') canvas.classList.toggle('is-grabbable', tangled && !!pick());
 });
-document.documentElement.addEventListener('pointerleave', () => {
+document.documentElement.addEventListener('pointerleave', (e) => {
+  // Au doigt, chaque toucher se termine par un pointerleave : il dénouait
+  // aussitôt l'amas qu'on venait de former.
+  if (e.pointerType === 'touch') return;
   pointerInside = false;
   if (!tuning.hold && !grab) setTangled(false);
 });
@@ -773,7 +810,8 @@ canvas.addEventListener('pointerdown', (e) => {
   // Dans l'amas, une lettre se saisit (au doigt aussi) ; ailleurs, le
   // toucher noue ou dénoue l'amas.
   const hit = e.button === 0 ? pick() : null;
-  down = { x: e.clientX, y: e.clientY, t: performance.now(), l: hit?.l };
+  down = { x: e.clientX, y: e.clientY, t: performance.now(), l: hit?.l, wasTangled: tangled };
+  lastTouch = time;
   if (hit && tangled && !reducedMotion) {
     grab = hit;
     canvas.setPointerCapture(e.pointerId);
@@ -800,7 +838,9 @@ function resize() {
   renderer.setSize(w, h, false);
   backdropUniforms.uSize.value.set(w, h);
   camera.aspect = w / h;
-  const fit = new THREE.Vector2(bounds.max.x - bounds.min.x + 0.9, 3.4);
+  // Marge latérale réduite sur un écran étroit (téléphone en portrait) : le
+// mot y paraissait minuscule.
+const fit = new THREE.Vector2(bounds.max.x - bounds.min.x + (w < h ? 0.25 : 0.9), 3.4);
   const t = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
   camera.userData.distance = Math.max(fit.y / 2 / t, fit.x / 2 / (t * camera.aspect));
   camera.updateProjectionMatrix();
@@ -1177,6 +1217,7 @@ function step(dt) {
   // 2,5 s sans geste (comme Squish). Limitée à ±57° de côté et ±34° en
   // hauteur : au-delà, le survol du logo (plan z = 0) ne tiendrait plus.
   view.idle += dt;
+  autoplay();
   // Fin de l'intro : si le curseur est déjà sur le logo, l'amas se forme.
   const intro = introRunning();
   if (introWas && !intro && pointerInside) hoverTest();

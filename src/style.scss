@@ -69,9 +69,15 @@ body {
     opacity: 0.6;
     pointer-events: none;
     position: absolute;
+    text-align: center;
     top: 1.5rem;
     transform: translateX(-50%);
-    white-space: nowrap;
+    width: max-content;
+
+    // Écran étroit : le texte passe à la ligne au lieu de déborder.
+    @media (max-width: 40rem) {
+      max-width: calc(100% - 2rem);
+    }
   }
 
   &-actions {

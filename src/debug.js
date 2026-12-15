@@ -1,5 +1,5 @@
 import GUI from 'lil-gui';
-import { MATERIALS, MATERIAL_KEYS, PROP_RANGES } from './materials.js';
+import { MATERIALS, PROP_RANGES } from './materials.js';
 
 const NAMES = ['A', 'b', 's', 'o', 'l', 'u'];
 const SHELL_LABELS = {
@@ -15,13 +15,15 @@ const SHELL_LABELS = {
  * par texture. Les réglages d'une texture valent pour la lettre qui la porte
  * (et pour toutes, avec ?m=…). « Copier » met la config dans le presse-papiers.
  */
-export function createDebug({ letters, tuning, shape, rebuildShape, setLetterMaterial, applyShells, assign, setTangled, replayIntro }) {
+// keys : les matières du logo. Les anciennes (éponge, balle de tennis,
+// métal…) restent dans materials.js mais n'apparaissent plus ici.
+export function createDebug({ keys, letters, tuning, shape, rebuildShape, setLetterMaterial, applyShells, assign, setTangled, replayIntro }) {
   const gui = new GUI({ title: 'Slogo — debugger' });
 
   // Attribution
   const attribution = gui.addFolder('Lettres');
   const choice = Object.fromEntries(letters.map((l, i) => [NAMES[i], l.key]));
-  const options = Object.fromEntries(MATERIAL_KEYS.map((k) => [MATERIALS[k].label, k]));
+  const options = Object.fromEntries(keys.map((k) => [MATERIALS[k].label, k]));
   const letterCtrls = letters.map((l, i) =>
     attribution.add(choice, NAMES[i], options).onChange((k) => setLetterMaterial(l, k)),
   );
@@ -143,7 +145,7 @@ export function createDebug({ letters, tuning, shape, rebuildShape, setLetterMat
   phys.close();
 
   // Une texture = un dossier
-  for (const key of MATERIAL_KEYS) {
+  for (const key of keys) {
     const def = MATERIALS[key];
     const folder = gui.addFolder(def.label);
     // Les matériaux de chaque lettre sont créés à la demande : on règle un
