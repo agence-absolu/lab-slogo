@@ -23,7 +23,18 @@ function tex(url, srgb = false) {
  *   brins), calé sur la position de repos pour coller à la surface.
  */
 
+// Normalisation sûre : un vecteur nul donne la valeur de repli au lieu d'un
+// NaN. Un seul pixel NaN suffit à noircir de grandes taches sur le plastique
+// du l, qui lit l'image des autres lettres (transmission) en la floutant.
+const SAFE_NORMALIZE = /* glsl */ `
+vec3 sSafeN(vec3 v, vec3 fallback) {
+  float l2 = dot(v, v);
+  return l2 > 1e-24 ? v * inversesqrt(l2) : fallback;
+}
+`;
+
 const VERTEX_HEAD = /* glsl */ `
+${SAFE_NORMALIZE}
 #ifdef SLOGO_FIN
 // Ailettes : bandes de poils dressées sur chaque arête du maillage
 // (0 à la base, 1 à la pointe), direction de l'arête au repos.
@@ -134,12 +145,12 @@ float sJ = sin(dot(position, vec3(4.0, 3.4, 2.8)) + uTime * 11.0) * uJiggle;
 vec3 sP0 = position + sN0 * sJ;
 const float sE = 0.003;
 vec3 sP = slogoAll(sP0);
-vec3 objectNormal = normalize(cross(slogoAll(sP0 + sT * sE) - sP, slogoAll(sP0 + sB * sE) - sP));
+vec3 objectNormal = sSafeN(cross(slogoAll(sP0 + sT * sE) - sP, slogoAll(sP0 + sB * sE) - sP), sN0);
 #ifdef SLOGO_FIN
 float sShell = aFin;
 // Plan de l'ailette (arête × normale), en repère vue : il dit si on la
 // voit de face, c'est-à-dire si la surface est vue par la tranche.
-vFinN = normalize(normalMatrix * cross(slogoAll(sP0 + aEdge * sE) - sP, objectNormal));
+vFinN = sSafeN(normalMatrix * cross(slogoAll(sP0 + aEdge * sE) - sP, objectNormal), vec3(0.0, 0.0, 1.0));
 vFinU = dot(position, aEdge);
 #else
 float sShell = uShells > 0.0 ? float(gl_InstanceID) / uShells : 0.0;
@@ -164,6 +175,7 @@ vLogo = aLogo;
 `;
 
 const FRAGMENT_HEAD = /* glsl */ `
+${SAFE_NORMALIZE}
 #ifdef SLOGO_FIN
 varying float vFinU;
 varying vec3 vFinN;
@@ -326,7 +338,9 @@ vec3 sBump(vec3 n, float h, float strength) {
   float det = dot(sx, r1);
   vec2 dh = vec2(dFdx(h), dFdy(h)) * strength;
   vec3 grad = sign(det) * (dh.x * r1 + dh.y * r2);
-  return normalize(abs(det) * n - grad);
+  // det nul (dérivées dégénérées, au bord d'une lettre) : normalize(0)
+  // donnait un NaN.
+  return sSafeN(abs(det) * n - grad, n);
 }
 `;
 
@@ -434,7 +448,7 @@ export const MATERIALS = {
       // Elle s'efface dès que la surface ne se présente plus par la tranche.
       finDiscard: /* glsl */ `
         {
-          float vis = abs(dot(normalize(vFinN), normalize(vViewPosition)));
+          float vis = abs(dot(sSafeN(vFinN, vec3(0.0, 0.0, 1.0)), normalize(vViewPosition)));
           float show = smoothstep(0.3, 0.8, vis) * uFinAmount;
           float q = vFinU * uFinDensity;
           float cell = floor(q);
@@ -883,8 +897,13 @@ export function createMaterial(key, uniforms, fin = false) {
       .replace('#include <clipping_planes_fragment>', `#include <clipping_planes_fragment>\n${f.discard || ''}`)
       .replace('#include <color_fragment>', `#include <color_fragment>\n${f.color || ''}`)
       .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>\n${f.roughness || ''}`)
-      .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>\n${f.normal || ''}`)
-      .replace('#include <opaque_fragment>', `${f.output || ''}\noutgoingLight = slogoHue(outgoingLight, uHue);\n#include <opaque_fragment>`);
+      .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>\n${f.normal || ''}\nnormal = sSafeN(normal, vec3(0.0, 0.0, 1.0));`)
+      .replace(
+        '#include <opaque_fragment>',
+        // Dernier garde-fou : ni NaN ni valeur hors du flottant 16 bits de la
+        // cible de transmission (max/min renvoient la valeur valide sur GPU).
+        `${f.output || ''}\noutgoingLight = slogoHue(outgoingLight, uHue);\noutgoingLight = min(max(outgoingLight, vec3(0.0)), vec3(60000.0));\n#include <opaque_fragment>`,
+      );
   };
   material.customProgramCacheKey = () => `slogo-${key}${fin ? '-fin' : ''}`;
   return material;
