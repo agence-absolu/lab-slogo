@@ -552,6 +552,46 @@ export const MATERIALS = {
     },
   },
 
+  // Velours côtelé, d'après Squish : côtes verticales en relief (sinus
+  // aplati, plus un bruit fin), le creux des côtes plus sombre, un grain de
+  // fibres, et le reflet du velours : un liseré clair sur les bords, plus
+  // fort côté lumière.
+  corduroy: {
+    label: 'Velours côtelé',
+    shells: 0,
+    make: () => new THREE.MeshStandardMaterial({ color: '#a3304b', metalness: 0, roughness: 1 }),
+    props: ['color'],
+    uniforms: {
+      uCordRibs: u(48, 10, 200, 'Côtes : finesse', 1),
+      uCordBump: u(0.012, 0, 0.05, 'Côtes : relief', 0.001),
+      uCordShadow: u(0.55, 0, 1, 'Côtes : creux sombres', 0.01),
+      uCordFuzz: u(0.15, 0, 0.6, 'Fibres : bruit fin', 0.01),
+      uCordGrain: u(0.3, 0, 1, 'Fibres : grain', 0.01),
+      uCordSheen: u(1, 0, 3, 'Velours : liseré clair', 0.05),
+      uCordSheenWhite: u(0.3, 0, 1, 'Velours : part de blanc du liseré', 0.01),
+    },
+    fragment: {
+      color: /* glsl */ `
+        float cordH = pow(abs(sin(vRest.x * uCordRibs)), 0.6) + sNoise(vRest * 300.0) * uCordFuzz;
+        float cordGrain = 1.0 - uCordGrain * 0.5 + uCordGrain * sHash1(floor(vRest * 420.0));
+        vec3 cordBase = diffuseColor.rgb;
+        diffuseColor.rgb *= (1.0 - uCordShadow + uCordShadow * clamp(cordH, 0.0, 1.0)) * cordGrain;
+      `,
+      normal: /* glsl */ `normal = sBump(normal, cordH, uCordBump);`,
+      output: /* glsl */ `
+        {
+          vec3 n = normalize(normal);
+          vec3 v = normalize(vViewPosition);
+          float nv = max(dot(n, v), 1e-3);
+          vec3 key = normalize((viewMatrix * vec4(normalize(vec3(-0.45, 0.75, 0.5)), 0.0)).xyz);
+          float rim = pow(1.0 - nv, 2.2);
+          outgoingLight += mix(cordBase, vec3(1.0), uCordSheenWhite) * rim
+            * (0.35 + 1.6 * clamp(dot(n, key) + 0.4, 0.0, 1.0)) * cordGrain * uCordSheen;
+        }
+      `,
+    },
+  },
+
   plastic: {
     label: 'Plastique translucide',
     shells: 0,
