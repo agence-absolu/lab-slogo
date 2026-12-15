@@ -40,7 +40,11 @@ scene.add(key, rim, new THREE.HemisphereLight('#ffffff', '#404050', 0.5));
 // Fond : bleu Absolu et grille du hero de la home (même motif que le CSS de
 // .logo-billes-page .hero, cellule de 6,6667vw). Dessiné dans la scène, et
 // pas seulement en CSS, pour que le plastique translucide le réfracte.
-const backdropUniforms = { uSize: { value: new THREE.Vector2(1, 1) } };
+const backdropUniforms = {
+  uSize: { value: new THREE.Vector2(1, 1) },
+  uGlow: { value: 0 },
+  uShade: { value: 0 },
+};
 const backdrop = new THREE.Mesh(
   new THREE.PlaneGeometry(2, 2),
   new THREE.ShaderMaterial({
@@ -50,6 +54,8 @@ const backdrop = new THREE.Mesh(
     vertexShader: 'varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 1.0, 1.0); }',
     fragmentShader: /* glsl */ `
       uniform vec2 uSize; // taille CSS du canevas, en px
+      uniform float uGlow; // halo lumineux derrière l'amas
+      uniform float uShade; // assombrissement du bas
       varying vec2 vUv;
       void main() {
         vec2 px = vec2(vUv.x, 1.0 - vUv.y) * uSize; // repère CSS, y vers le bas
@@ -67,6 +73,12 @@ const backdrop = new THREE.Mesh(
         // Motif composé en sRGB comme le CSS, puis passé en linéaire : la
         // sortie le reconvertit, et la passe de transmission le lit tel quel.
         col = mix(col / 12.92, pow((col + 0.055) / 1.055, vec3(2.4)), step(0.04045, col));
+        // Halo lumineux, d'après Squish : le fond s'éclaire en douceur
+        // derrière l'amas (un peu au-dessus du centre) et s'assombrit vers
+        // le bas. Calculé en linéaire, comme la lumière.
+        vec2 q = vec2((vUv.x - 0.5) * uSize.x / uSize.y, (1.0 - vUv.y) - 0.42);
+        col *= mix(1.0 - uShade, 1.0, smoothstep(1.05, 0.0, 1.0 - vUv.y));
+        col *= 1.0 + exp(-dot(q, q) * 1.1) * uGlow;
         gl_FragColor = vec4(col, 1.0);
         #include <colorspace_fragment>
       }
@@ -291,6 +303,9 @@ const tuning = {
   drag: 2.5,
   cursorPoints: 6, // le curseur agit au plus sur l’équivalent de 6 sphères par lettre
   hold: false, // fige l'amas, pour régler les matières
+  // Fond, d'après Squish
+  glow: 0.25, // halo lumineux derrière l’amas (0,45 dans Squish, sur fond sombre)
+  shade: 0.2, // assombrissement du bas de l'écran
 };
 
 let pointerInside = false;
@@ -516,6 +531,8 @@ const lastPointer = new THREE.Vector3();
 
 function step(dt) {
   time += dt;
+  backdropUniforms.uGlow.value = tuning.glow;
+  backdropUniforms.uShade.value = tuning.shade;
 
   // Curseur : rayon caméra, et vitesse lissée dans le plan du logo.
   raycaster.setFromCamera(pointer, camera);

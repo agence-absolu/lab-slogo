@@ -63,6 +63,11 @@ export function createDebug({ letters, tuning, shape, rebuildShape, setLetterMat
   anim.add(tuning, 'sway', 0, 3, 0.05).name('Brassage de l’amas');
   anim.close();
 
+  const back = gui.addFolder('Fond');
+  back.add(tuning, 'glow', 0, 2, 0.01).name('Halo lumineux');
+  back.add(tuning, 'shade', 0, 0.6, 0.01).name('Assombrissement du bas');
+  back.close();
+
   const phys = gui.addFolder('Physique de l’amas');
   phys.add(tuning, 'heapScale', 1, 3, 0.05).name('Taille des lettres dans l’amas');
   phys.add(tuning, 'gravity', 0, 30, 0.5).name('Gravité vers le centre');
