@@ -23,7 +23,13 @@ const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
 // Au moins 1,5 pixel de calcul par point, comme Squish : sur un écran
 // standard, l'image est calculée plus fine puis réduite (contours lissés,
 // poils moins pixellisés). Au plus 2, pour la performance.
-renderer.setPixelRatio(Math.min(Math.max(devicePixelRatio, 1.5), 2));
+// Densité fixe de 1,5 pixel par point : compromis entre netteté et fluidité
+// (à 2, les poils en couches saturaient la carte graphique). La résolution
+// adaptative ci-dessous reste disponible (ADAPTIVE), mais chacun de ses
+// changements figeait l'image un instant.
+const MAX_RATIO = 1.5;
+const ADAPTIVE = false;
+renderer.setPixelRatio(MAX_RATIO);
 // Tone mapping neutre (Khronos PBR Neutral), comme Squish : ACES ternissait
 // et décalait les couleurs vives (roses délavés, orange brun).
 renderer.toneMapping = THREE.NeutralToneMapping;
@@ -1232,8 +1238,45 @@ function step(dt) {
   updateAo();
 }
 
+/*
+ * Résolution adaptative : le coût est surtout celui des pixels (poils en
+ * couches, transparence). Si les images ralentissent, la densité de rendu
+ * baisse d'un coup au palier estimé (jusqu'à 1) ; si la marge revient, elle
+ * remonte de 0,25, mais jamais au-dessus d'un palier qui a ramé.
+ */
+const adapt = { ratio: MAX_RATIO, ceiling: MAX_RATIO, frame: 1 / 60, slow: 0, fast: 0, cooldown: 2 };
+function adaptResolution(raw) {
+  if (raw > 0.2) return; // onglet en arrière-plan, chargement : mesure ignorée
+  adapt.frame += (raw - adapt.frame) * 0.05;
+  adapt.cooldown -= raw;
+  if (adapt.cooldown > 0) return;
+  const fps = 1 / adapt.frame;
+  adapt.slow = fps < 45 ? adapt.slow + raw : 0;
+  adapt.fast = fps > 57 ? adapt.fast + raw : 0;
+  let next = adapt.ratio;
+  if (adapt.slow > 1 && adapt.ratio > 1) {
+    // Saut direct au palier estimé (le coût suit le nombre de pixels, soit
+    // le carré de la densité) : chaque changement de taille du canevas
+    // fige l'image un instant, mieux vaut n'en faire qu'un.
+    const guess = Math.floor(adapt.ratio * Math.sqrt(fps / 58) * 4) / 4;
+    next = THREE.MathUtils.clamp(guess, 1, adapt.ratio - 0.25);
+    adapt.ceiling = next;
+  } else if (adapt.fast > 5 && adapt.ratio < adapt.ceiling) {
+    next = Math.min(adapt.ratio + 0.25, adapt.ceiling);
+  }
+  if (next !== adapt.ratio) {
+    adapt.ratio = next;
+    adapt.slow = adapt.fast = 0;
+    adapt.cooldown = 1.5; // le temps que la mesure reflète le nouveau palier
+    renderer.setPixelRatio(next);
+    resize();
+  }
+}
+
 renderer.setAnimationLoop((now) => {
   timer.update(now);
-  step(Math.min(timer.getDelta(), 1 / 30));
+  const raw = timer.getDelta();
+  if (ADAPTIVE) adaptResolution(raw);
+  step(Math.min(raw, 1 / 30));
   renderer.render(scene, camera);
 });

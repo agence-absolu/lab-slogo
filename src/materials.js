@@ -454,7 +454,7 @@ export const MATERIALS = {
 
   fur: {
     label: 'Fourrure',
-    shells: 34,
+    shells: 24, // 34 avant les ailettes : le contour n'a plus besoin d'autant de couches (perf)
     fins: true,
     furLen: 0.07, // plus courts : le contour pixellisait moins
     density: 150,
