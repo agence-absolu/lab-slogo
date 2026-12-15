@@ -114,6 +114,12 @@ for (const l of letters) {
   l.mesh = new THREE.InstancedMesh(l.geometry, undefined, MAX_SHELLS + 1);
   l.mesh.frustumCulled = false;
   heap.add(l.mesh);
+  // Ailettes des matières à poils, enfant du maillage (même pose).
+  l.fins = new THREE.Mesh(makeFins(l.geometry));
+  l.fins.frustumCulled = false;
+  l.fins.visible = false;
+  l.finMaterials = {};
+  l.mesh.add(l.fins);
 
   // Pose de départ dans l'amas (la physique la desserre ensuite). La
   // déformation, elle, n'est pas figée : voir writhe().
@@ -167,6 +173,64 @@ let debug = null;
 const START = ['fur', 'corduroy', 'bubble', 'pearl', 'hardPlastic', 'moss'];
 
 /** Recopie sur une lettre les réglages de coques de sa matière. */
+/**
+ * Ailettes : un quadrilatère par arête du maillage, de la surface (aFin = 0)
+ * à la pointe des poils (aFin = 1). Les deux rangées partagent la position
+ * de repos ; le shader les écarte le long de la normale déformée, comme les
+ * coques.
+ */
+function makeFins(geometry) {
+  const pos = geometry.attributes.position;
+  const nor = geometry.attributes.normal;
+  const logo = geometry.attributes.aLogo;
+  const idx = geometry.index.array;
+  const seen = new Set();
+  const edges = [];
+  for (let t = 0; t < idx.length; t += 3) {
+    for (let e = 0; e < 3; e++) {
+      const a = idx[t + e];
+      const b = idx[t + ((e + 1) % 3)];
+      const key = a < b ? a * 1e6 + b : b * 1e6 + a;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      edges.push(a, b);
+    }
+  }
+  const n = edges.length / 2;
+  const P = new Float32Array(n * 12);
+  const N = new Float32Array(n * 12);
+  const E = new Float32Array(n * 12);
+  const L = new Float32Array(n * 8);
+  const F = new Float32Array(n * 4);
+  const I = new Uint32Array(n * 6);
+  const pa = new THREE.Vector3();
+  const pb = new THREE.Vector3();
+  for (let k = 0; k < n; k++) {
+    const a = edges[k * 2];
+    const b = edges[k * 2 + 1];
+    pa.fromBufferAttribute(pos, a);
+    pb.fromBufferAttribute(pos, b);
+    const dir = pb.clone().sub(pa).normalize();
+    [a, b, b, a].forEach((v, j) => {
+      const o = k * 4 + j;
+      P.set([pos.getX(v), pos.getY(v), pos.getZ(v)], o * 3);
+      N.set([nor.getX(v), nor.getY(v), nor.getZ(v)], o * 3);
+      E.set([dir.x, dir.y, dir.z], o * 3);
+      L.set([logo.getX(v), logo.getY(v)], o * 2);
+      F[o] = j < 2 ? 0 : 1;
+    });
+    I.set([k * 4, k * 4 + 1, k * 4 + 2, k * 4, k * 4 + 2, k * 4 + 3], k * 6);
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(P, 3));
+  g.setAttribute('normal', new THREE.BufferAttribute(N, 3));
+  g.setAttribute('aEdge', new THREE.BufferAttribute(E, 3));
+  g.setAttribute('aLogo', new THREE.BufferAttribute(L, 2));
+  g.setAttribute('aFin', new THREE.BufferAttribute(F, 1));
+  g.setIndex(new THREE.BufferAttribute(I, 1));
+  return g;
+}
+
 function applyShells(l) {
   const def = MATERIALS[l.key];
   l.mesh.count = Math.min(def.shells, MAX_SHELLS) + 1;
@@ -179,6 +243,9 @@ function setLetterMaterial(l, key) {
   l.key = key;
   l.materials[key] ??= createMaterial(key, l.uniforms);
   l.mesh.material = l.materials[key];
+  const def = MATERIALS[key];
+  l.fins.visible = !!(def.fins && def.shells);
+  if (l.fins.visible) l.fins.material = l.finMaterials[key] ??= createMaterial(key, l.uniforms, true);
   applyShells(l);
   // Les poils comptent un peu dans le volume, mais se tassent au contact :
   // seul un quart de leur longueur compte.
@@ -529,6 +596,8 @@ function rebuildShape() {
     l.geometry.dispose();
     l.geometry = fresh[i].geometry;
     l.mesh.geometry = l.geometry;
+    l.fins.geometry.dispose();
+    l.fins.geometry = makeFins(l.geometry);
     l.proxies = makeProxies(l.geometry);
     l.world = l.proxies.map(() => new THREE.Vector3());
   });
@@ -633,6 +702,9 @@ function step(dt) {
       .addScaledVector(l.velocity, -0.35 * Math.min(def.drift || 0, 0.6) * 2)
       .applyQuaternion(tmpQ.copy(l.mesh.quaternion).invert());
     u.uDrift.value.copy(l.drift);
+    // Souffle seulement hors du logo : au repos, les poils restent immobiles
+    // (en bougeant, leur contour scintillait).
+    u.uWind.value = reducedMotion ? 0 : (def.wind || 0) * Math.min(Math.max(l.p, 0), 1);
   }
 
   // Caméra : légère parallaxe au curseur.

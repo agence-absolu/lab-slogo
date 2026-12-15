@@ -7,6 +7,7 @@ const SHELL_LABELS = {
   furLen: ['Longueur des poils', 0, 0.5, 0.001],
   density: ['Densité des brins', 20, 900, 1],
   drift: ['Gravité / inertie', 0, 1.5, 0.01],
+  wind: ['Souffle dans les poils', 0, 1.5, 0.01],
 };
 
 /**
@@ -186,7 +187,7 @@ function copyConfig(key, model) {
   const def = MATERIALS[key];
   const out = { props: {}, shells: {}, uniforms: {} };
   for (const p of def.props) out.props[p] = model[p]?.isColor ? `#${model[p].getHexString()}` : model[p];
-  for (const p of ['shells', 'furLen', 'density', 'drift']) if (def[p] !== undefined) out.shells[p] = def[p];
+  for (const p of ['shells', 'furLen', 'density', 'drift', 'wind']) if (def[p] !== undefined) out.shells[p] = def[p];
   for (const [n, d] of Object.entries(def.uniforms)) if (!d.texture) out.uniforms[n] = d.color ? `#${d.value.getHexString()}` : d.value;
   const text = JSON.stringify({ [key]: out }, null, 2);
   navigator.clipboard?.writeText(text);

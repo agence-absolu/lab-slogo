@@ -24,6 +24,14 @@ function tex(url, srgb = false) {
  */
 
 const VERTEX_HEAD = /* glsl */ `
+#ifdef SLOGO_FIN
+// Ailettes : bandes de poils dressées sur chaque arête du maillage
+// (0 à la base, 1 à la pointe), direction de l'arête au repos.
+attribute float aFin;
+attribute vec3 aEdge;
+varying float vFinU;
+varying vec3 vFinN;
+#endif
 uniform float uTime;
 uniform float uBend;
 uniform float uBendAngle;
@@ -33,6 +41,7 @@ uniform float uJiggle;
 uniform float uShells;
 uniform float uFurLen;
 uniform vec3 uDrift;
+uniform float uWind; // souffle léger dans les poils
 // Mollesse : bosses de contact (point local + rayon, direction × profondeur)
 // et traînée du curseur (point d'appui + rayon, déplacement).
 #define SLOGO_DENTS 6
@@ -120,9 +129,25 @@ vec3 sP0 = position + sN0 * sJ;
 const float sE = 0.003;
 vec3 sP = slogoAll(sP0);
 vec3 objectNormal = normalize(cross(slogoAll(sP0 + sT * sE) - sP, slogoAll(sP0 + sB * sE) - sP));
+#ifdef SLOGO_FIN
+float sShell = aFin;
+// Plan de l'ailette (arête × normale), en repère vue : il dit si on la
+// voit de face, c'est-à-dire si la surface est vue par la tranche.
+vFinN = normalize(normalMatrix * cross(slogoAll(sP0 + aEdge * sE) - sP, objectNormal));
+vFinU = dot(position, aEdge);
+#else
 float sShell = uShells > 0.0 ? float(gl_InstanceID) / uShells : 0.0;
+#endif
 float sLen = uFurLen * sShell;
 sP += objectNormal * sLen + uDrift * sLen * sShell;
+// Souffle : les poils ondulent doucement, par vagues lentes qui traversent
+// la lettre ; les pointes bougent plus que la base.
+if (uWind > 0.0 && sShell > 0.0) {
+  float wa = uTime * 1.6 + dot(position, vec3(5.0, 3.0, 2.0));
+  float wb = uTime * 1.1 + dot(position, vec3(-2.5, 4.5, 3.0));
+  vec3 sway = sT * sin(wa) + sB * sin(wb) * 0.7;
+  sP += sway * uWind * sLen * sShell * sShell;
+}
 vShell = sShell;
 vRest = position;
 vRestN = sN0;
@@ -133,6 +158,10 @@ vLogo = aLogo;
 `;
 
 const FRAGMENT_HEAD = /* glsl */ `
+#ifdef SLOGO_FIN
+varying float vFinU;
+varying vec3 vFinN;
+#endif
 uniform float uTime;
 uniform float uDensity;
 varying vec3 vRest;
@@ -231,6 +260,32 @@ float sStrandGrid(vec2 uv, mat2 rot, float density, float thickness, float minLe
   vec2 c = 0.5 + (h - 0.5) * 0.4 + lean * 0.45 * vShell;
   float r = thickness * (1.0 - vShell / len);
   return length(fract(q) - c) < r ? len : -1.0;
+}
+// Variante qui tient compte de la taille du pixel : un brin plus fin que
+// ~1,5 px scintillait et pixellisait sur les bords ; il est élargi jusqu'à
+// cette taille (en gardant sa pointe effilée). Renvoie la part du pixel
+// couverte (0 à 1). Sans branchement avant fwidth : dérivées valables.
+float sStrandGridCov(vec2 uv, mat2 rot, float density, float thickness, float minLen, float salt) {
+  vec2 q = rot * uv * density + salt;
+  vec2 cell = floor(q);
+  vec2 h = sHash2(cell + salt);
+  float len = mix(minLen, 1.0, h.y);
+  vec2 lean = sHash2(cell + salt + 71.0) - 0.5;
+  vec2 c = 0.5 + (h - 0.5) * 0.4 + lean * 0.45 * vShell;
+  float taper = 1.0 - vShell / len;
+  float d = length(fract(q) - c);
+  float fw = max(max(fwidth(q.x), fwidth(q.y)), 1e-4);
+  // Élargissement plafonné : vus par la tranche, les brins s'étalaient en
+  // un mur de couches.
+  float r = max(thickness, min(fw * 0.6, thickness * 1.6)) * taper;
+  float cov = clamp((r - d) / fw + 0.5, 0.0, 1.0);
+  return vShell > len ? 0.0 : cov;
+}
+float sStrandCov(float density, float thickness, float minLen) {
+  vec2 uv = sSurfUv();
+  return max(
+    sStrandGridCov(uv, mat2(0.743, -0.669, 0.669, 0.743), density * 0.75, thickness, minLen, 0.0),
+    sStrandGridCov(uv, mat2(-0.454, 0.891, -0.891, -0.454), density * 0.62, thickness, minLen, 37.0));
 }
 // Deux grilles superposées, tournées et de pas différents : une seule, même
 // tournée, se lisait en moiré (rayures, losanges) dès que les brins passent
@@ -336,26 +391,59 @@ export const MATERIALS = {
 
   fur: {
     label: 'Fourrure',
-    shells: 28,
-    furLen: 0.1,
-    density: 120,
+    shells: 34,
+    fins: true,
+    furLen: 0.07, // plus courts : le contour pixellisait moins
+    density: 150,
     drift: 0.3,
-    make: () => new THREE.MeshStandardMaterial({ color: '#ffaed1', roughness: 0.75 }),
+    wind: 0.35,
+    make: () => new THREE.MeshStandardMaterial({ color: '#ff7dbd', roughness: 0.75 }),
     props: ['color', 'roughness'],
     uniforms: {
       uStrandWidth: u(0.5, 0.1, 0.8, 'Brins : épaisseur', 0.01),
       uStrandMin: u(0.55, 0, 1, 'Brins : longueur mini', 0.01),
       uRootShade: u(0.22, 0, 1, 'Ombre aux racines', 0.01),
       uToneScale: u(6, 0, 30, 'Mèches : échelle', 0.5),
-      uToneColor: c('#cfb8ad', 'Mèches : teinte'),
+      uToneColor: c('#ea78ad', 'Mèches : teinte'),
+      uTipLight: u(0.16, 0, 1, 'Pointes : éclaircies', 0.01),
+      uFinAmount: u(1, 0, 1, 'Ailettes (bord) : quantité', 0.01),
+      uFinDensity: u(160, 20, 600, 'Ailettes (bord) : densité des brins', 1),
+      uFurSheen: u(0.35, 0, 2, 'Reflet doux sur les bords', 0.05),
     },
     fragment: {
       discard: /* glsl */ `
-        if (vShell > 0.0 && sStrand(uDensity, uStrandWidth, uStrandMin) < 0.0) discard;
+        if (vShell > 0.0 && sStrandCov(uDensity, uStrandWidth, uStrandMin) < 0.5) discard;
+      `,
+      // Ailettes : sur la silhouette, les coques vues par la tranche ne
+      // donnaient qu'un semis de points ; l'ailette y dresse de vrais brins.
+      // Elle s'efface dès que la surface ne se présente plus par la tranche.
+      finDiscard: /* glsl */ `
+        {
+          float vis = abs(dot(normalize(vFinN), normalize(vViewPosition)));
+          float show = smoothstep(0.3, 0.8, vis) * uFinAmount;
+          float q = vFinU * uFinDensity;
+          float cell = floor(q);
+          float h = sHash1(vec3(cell, 3.0, 7.0));
+          float len = mix(uStrandMin, 1.0, sHash1(vec3(cell, 11.0, 5.0)));
+          float w = uStrandWidth * 0.5 * (1.0 - vShell / len);
+          float c = 0.5 + (sHash1(vec3(cell, 5.0, 2.0)) - 0.5) * 0.5;
+          if (vShell > len || abs(fract(q) - c) > w || h > show) discard;
+        }
       `,
       color: /* glsl */ `
         diffuseColor.rgb *= mix(uToneColor, vec3(1.05), sNoise(vRest * uToneScale));
         diffuseColor.rgb *= mix(uRootShade, 1.0, pow(vShell, 0.7));
+        // Pointes un peu plus claires, comme des poils qui prennent la lumière.
+        diffuseColor.rgb = mix(diffuseColor.rgb, vec3(1.0), uTipLight * vShell * vShell);
+        vec3 furBase = diffuseColor.rgb;
+      `,
+      output: /* glsl */ `
+        {
+          // Reflet doux des poils sur les bords (d'après le « fuzz » de Squish).
+          vec3 n = normalize(normal);
+          float nv = max(dot(n, normalize(vViewPosition)), 0.0);
+          outgoingLight += mix(furBase, vec3(1.0), 0.3) * pow(1.0 - nv, 2.2) * uFurSheen * (0.4 + 0.6 * vShell);
+        }
       `,
     },
   },
@@ -552,6 +640,41 @@ export const MATERIALS = {
     },
   },
 
+  // Velours, d'après Squish : un corps mat et assez sombre, un grain de
+  // fibres, et tout l'éclat sur les bords : le liseré clair du velours,
+  // plus fort côté lumière, qui fait lire le volume.
+  velvet: {
+    label: 'Velours',
+    shells: 0,
+    make: () => new THREE.MeshStandardMaterial({ color: '#6a2c8f', metalness: 0, roughness: 1 }),
+    props: ['color'],
+    uniforms: {
+      uVelvetBody: u(0.6, 0, 1, 'Corps : luminosité', 0.01),
+      uVelvetGrain: u(0.3, 0, 1, 'Fibres : grain', 0.01),
+      uVelvetSheen: u(1.1, 0, 3, 'Velours : liseré clair', 0.05),
+      uVelvetWhite: u(0.3, 0, 1, 'Velours : part de blanc du liseré', 0.01),
+      uVelvetFalloff: u(2.2, 0.5, 6, 'Velours : finesse du liseré', 0.05),
+    },
+    fragment: {
+      color: /* glsl */ `
+        float velGrain = 1.0 - uVelvetGrain * 0.5 + uVelvetGrain * sHash1(floor(vRest * 420.0));
+        vec3 velBase = diffuseColor.rgb;
+        diffuseColor.rgb *= uVelvetBody * velGrain;
+      `,
+      output: /* glsl */ `
+        {
+          vec3 n = normalize(normal);
+          vec3 v = normalize(vViewPosition);
+          float nv = max(dot(n, v), 1e-3);
+          vec3 key = normalize((viewMatrix * vec4(normalize(vec3(-0.45, 0.75, 0.5)), 0.0)).xyz);
+          float rim = pow(1.0 - nv, uVelvetFalloff);
+          outgoingLight += mix(velBase, vec3(1.0), uVelvetWhite) * rim
+            * (0.35 + 1.6 * clamp(dot(n, key) + 0.4, 0.0, 1.0)) * velGrain * uVelvetSheen;
+        }
+      `,
+    },
+  },
+
   // Velours côtelé, d'après Squish : côtes verticales en relief (sinus
   // aplati, plus un bruit fin), le creux des côtes plus sombre, un grain de
   // fibres, et le reflet du velours : un liseré clair sur les bords, plus
@@ -689,6 +812,7 @@ export function letterUniforms() {
     uFurLen: { value: 0 },
     uDensity: { value: 100 },
     uDrift: { value: new THREE.Vector3() },
+    uWind: { value: 0 },
     uDent: { value: Array.from({ length: 6 }, () => new THREE.Vector4(0, 0, 0, 1)) },
     uDentN: { value: Array.from({ length: 6 }, () => new THREE.Vector3()) },
     uSmearAt: { value: new THREE.Vector4(0, 0, 0, 0.5) },
@@ -698,10 +822,14 @@ export function letterUniforms() {
 }
 
 /** Instancie la matière `key` pour une lettre. */
-export function createMaterial(key, uniforms) {
+export function createMaterial(key, uniforms, fin = false) {
   const def = MATERIALS[key];
   const material = def.make();
-  const f = def.fragment;
+  const f = fin ? { ...def.fragment, discard: def.fragment.finDiscard } : def.fragment;
+  if (fin) {
+    material.defines = { ...material.defines, SLOGO_FIN: '' };
+    material.side = THREE.DoubleSide;
+  }
   const shared = Object.entries(def.uniforms);
   const declarations = shared
     .map(([name, d]) => `uniform ${d.texture ? 'sampler2D' : d.color ? 'vec3' : 'float'} ${name};`)
@@ -720,6 +848,6 @@ export function createMaterial(key, uniforms) {
       .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>\n${f.normal || ''}`)
       .replace('#include <opaque_fragment>', `${f.output || ''}\n#include <opaque_fragment>`);
   };
-  material.customProgramCacheKey = () => `slogo-${key}`;
+  material.customProgramCacheKey = () => `slogo-${key}${fin ? '-fin' : ''}`;
   return material;
 }
