@@ -20,9 +20,14 @@ function rng(seed) {
 
 const canvas = document.querySelector('.Stage-canvas');
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
-renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
-renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 1.05;
+// Au moins 1,5 pixel de calcul par point, comme Squish : sur un écran
+// standard, l'image est calculée plus fine puis réduite (contours lissés,
+// poils moins pixellisés). Au plus 2, pour la performance.
+renderer.setPixelRatio(Math.min(Math.max(devicePixelRatio, 1.5), 2));
+// Tone mapping neutre (Khronos PBR Neutral), comme Squish : ACES ternissait
+// et décalait les couleurs vives (roses délavés, orange brun).
+renderer.toneMapping = THREE.NeutralToneMapping;
+renderer.toneMappingExposure = 1;
 
 const scene = new THREE.Scene();
 const pmrem = new THREE.PMREMGenerator(renderer);
