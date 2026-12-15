@@ -33,8 +33,16 @@ vec3 sSafeN(vec3 v, vec3 fallback) {
 }
 `;
 
+// Occlusion ambiante : sphères grossières des lettres (repère vue), 8 par
+// lettre. Voir AO_SPHERES dans main.js.
+export const AO_SPHERES = 48;
+
 const VERTEX_HEAD = /* glsl */ `
 ${SAFE_NORMALIZE}
+uniform vec4 uAoS[${AO_SPHERES}]; // centre (repère vue), rayon
+uniform vec2 uAoSkip; // sphères de la lettre elle-même : [début, fin[
+uniform vec2 uAo; // intensité, portée
+varying float vAo;
 #ifdef SLOGO_FIN
 // Ailettes : bandes de poils dressées sur chaque arête du maillage
 // (0 à la base, 1 à la pointe), direction de l'arête au repos.
@@ -172,6 +180,28 @@ vShell = sShell;
 vRest = position;
 vRestN = sN0;
 vLogo = aLogo;
+// Occlusion ambiante, façon Squish mais analytique : chaque sphère des
+// autres lettres masque une part du ciel (r²/d², pondérée par l'angle), qui
+// s'éteint au-delà de la portée. Calculée par sommet : elle varie lentement,
+// et le fragment ne la paie pas pour chacune des coques des poils.
+{
+  vec3 aoP = (modelViewMatrix * vec4(sP, 1.0)).xyz;
+  vec3 aoN = sSafeN(normalMatrix * objectNormal, vec3(0.0, 0.0, 1.0));
+  float aoKeep = 1.0;
+  for (int i = 0; i < ${AO_SPHERES}; i++) {
+    float fi = float(i);
+    vec4 s = uAoS[i];
+    if (s.w <= 0.0 || (fi >= uAoSkip.x && fi < uAoSkip.y)) continue;
+    vec3 d = s.xyz - aoP;
+    float dist = max(length(d), 1e-4);
+    float gap = max(dist - s.w, 0.0);
+    if (gap > uAo.y) continue;
+    float occ = clamp(dot(aoN, d / dist), 0.0, 1.0) * min(s.w * s.w / (dist * dist), 1.0);
+    occ *= 1.0 - smoothstep(0.0, uAo.y, gap);
+    aoKeep *= 1.0 - occ;
+  }
+  vAo = mix(1.0, aoKeep, uAo.x);
+}
 #ifdef USE_TANGENT
   vec3 objectTangent = vec3(tangent.xyz);
 #endif
@@ -184,6 +214,7 @@ varying float vFinU;
 varying vec3 vFinN;
 #endif
 uniform float uTime;
+varying float vAo;
 uniform float uHue; // décalage de teinte de la lettre (repeinte au clic), en radians
 // Rotation de teinte autour de l'axe des gris : la matière garde ses
 // nuances, ses reflets et sa luminosité, seule la couleur change.
@@ -853,6 +884,7 @@ export function letterUniforms() {
     uGrab: { value: new THREE.Vector3() },
     uHue: { value: 0 },
     uInflate: { value: new THREE.Vector3(1, 1, 1) },
+    uAoSkip: { value: new THREE.Vector2(0, 0) },
     uStretch: { value: new THREE.Vector4(1, 0, 0, 0) },
   };
 }
@@ -906,7 +938,7 @@ export function createMaterial(key, uniforms, fin = false) {
         '#include <opaque_fragment>',
         // Dernier garde-fou : ni NaN ni valeur hors du flottant 16 bits de la
         // cible de transmission (max/min renvoient la valeur valide sur GPU).
-        `${f.output || ''}\noutgoingLight = slogoHue(outgoingLight, uHue);\noutgoingLight = min(max(outgoingLight, vec3(0.0)), vec3(60000.0));\n#include <opaque_fragment>`,
+        `${f.output || ''}\noutgoingLight *= vAo;\noutgoingLight = slogoHue(outgoingLight, uHue);\noutgoingLight = min(max(outgoingLight, vec3(0.0)), vec3(60000.0));\n#include <opaque_fragment>`,
       );
   };
   material.customProgramCacheKey = () => `slogo-${key}${fin ? '-fin' : ''}`;

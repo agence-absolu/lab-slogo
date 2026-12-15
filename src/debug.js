@@ -74,6 +74,8 @@ export function createDebug({ letters, tuning, shape, rebuildShape, setLetterMat
   back.add(tuning, 'glow', 0, 2, 0.01).name('Halo lumineux');
   back.add(tuning, 'shade', 0, 0.6, 0.01).name('Assombrissement du bas');
   back.add(tuning, 'shadow', 0, 1, 0.01).name('Ombres portées : intensité');
+  back.add(tuning, 'ao', 0, 1, 0.01).name('Occlusion ambiante : intensité');
+  back.add(tuning, 'aoRange', 0.05, 1.5, 0.01).name('Occlusion ambiante : portée');
   back.add(tuning, 'vignette', 0, 1.5, 0.01).name('Vignettage');
   back.add(tuning, 'grain', 0, 0.08, 0.001).name('Grain');
   back.add(tuning, 'autoFrame').name('Cadrage automatique');

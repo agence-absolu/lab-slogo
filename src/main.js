@@ -3,7 +3,7 @@ import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { buildLetters, logoSize } from './logo.js';
 import { Heap, deform, makeProxies } from './physics.js';
-import { MATERIALS, createMaterial, createShadowMaterial, letterUniforms } from './materials.js';
+import { AO_SPHERES, MATERIALS, createMaterial, createShadowMaterial, letterUniforms } from './materials.js';
 
 const MAX_SHELLS = 48;
 const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -173,11 +173,79 @@ const letters = buildLetters(shape);
 const bounds = logoSize(letters);
 const random = rng(7);
 
+// ---------------------------------------------------------------- occlusion
+
+// Occlusion ambiante : chaque lettre est résumée par quelques grosses
+// sphères (regroupement de ses sphères de collision), passées au shader en
+// repère vue. Voir uAoS dans materials.js.
+const AO_PER_LETTER = AO_SPHERES / 8 >= letters.length ? 8 : Math.floor(AO_SPHERES / letters.length);
+const ao = {
+  spheres: { value: Array.from({ length: AO_SPHERES }, () => new THREE.Vector4(0, 0, 0, 0)) },
+  settings: { value: new THREE.Vector2(0.8, 0.45) },
+};
+
+/** Sphères grossières d'une lettre : échantillonnage des plus éloignés, puis moyenne. */
+function makeAoSpheres(l) {
+  const pts = l.proxies;
+  const centers = [pts[0].p.clone()];
+  while (centers.length < AO_PER_LETTER) {
+    let far = null;
+    let farD = -1;
+    for (const pr of pts) {
+      const d = Math.min(...centers.map((c) => c.distanceToSquared(pr.p)));
+      if (d > farD) {
+        farD = d;
+        far = pr.p;
+      }
+    }
+    centers.push(far.clone());
+  }
+  const groups = centers.map(() => []);
+  for (const pr of pts) {
+    let best = 0;
+    centers.forEach((c, i) => {
+      if (c.distanceToSquared(pr.p) < centers[best].distanceToSquared(pr.p)) best = i;
+    });
+    groups[best].push(pr);
+  }
+  return groups
+    .filter((g) => g.length)
+    .map((g) => {
+      const c = g.reduce((s, pr) => s.add(pr.p), new THREE.Vector3()).divideScalar(g.length);
+      const spread = g.reduce((s, pr) => s + pr.p.distanceTo(c), 0) / g.length;
+      const r = g.reduce((s, pr) => s + pr.r, 0) / g.length;
+      return { c, r: spread * 0.8 + r };
+    });
+}
+
+const aoW = new THREE.Vector3();
+/** Sphères en repère vue, pour la pose et la déformation courantes. */
+function updateAo() {
+  camera.updateMatrixWorld();
+  const list = ao.spheres.value;
+  let k = 0;
+  for (const l of letters) {
+    const start = k;
+    l.mesh.updateMatrixWorld();
+    for (const s of l.aoSpheres) {
+      if (k >= list.length) break;
+      deform(aoW, s.c, l.uniforms).applyMatrix4(l.mesh.matrixWorld).applyMatrix4(camera.matrixWorldInverse);
+      list[k++].set(aoW.x, aoW.y, aoW.z, s.r * l.mesh.scale.x);
+    }
+    l.uniforms.uAoSkip.value.set(start, k);
+  }
+  for (; k < list.length; k++) list[k].w = 0;
+  ao.settings.value.set(tuning.ao, tuning.aoRange);
+}
+
 const heap = new THREE.Group();
 scene.add(heap);
 
 for (const l of letters) {
   l.uniforms = letterUniforms();
+  // Occlusion ambiante : tableau de sphères et réglages communs à toutes les lettres.
+  l.uniforms.uAoS = ao.spheres;
+  l.uniforms.uAo = ao.settings;
   l.materials = {};
   l.mesh = new THREE.InstancedMesh(l.geometry, undefined, MAX_SHELLS + 1);
   l.mesh.frustumCulled = false;
@@ -251,6 +319,8 @@ function spring(s, target, dt) {
 }
 
 const physics = new Heap(letters);
+for (const l of letters) l.aoSpheres = makeAoSpheres(l);
+
 
 let debug = null;
 
@@ -532,6 +602,8 @@ const tuning = {
   frameSpeed: 2, // vitesse de recadrage (s⁻¹)
   orbitReach: 0.9, // distance à l'amas en deçà de laquelle on peut le faire tourner sans le dénouer
   orbitGrace: 0.6, // délai avant de dénouer l'amas quand le curseur en sort de peu (s)
+  ao: 0.8, // occlusion ambiante : creux et contacts entre lettres assombris
+  aoRange: 0.45, // portée de l'occlusion (distance à la surface voisine)
   shadow: 0.65, // intensité des ombres portées entre les lettres (0,65 dans Squish)
 };
 
@@ -910,6 +982,7 @@ function rebuildShape() {
     l.fins.geometry = makeFins(l.geometry);
     l.proxies = makeProxies(l.geometry);
     l.world = l.proxies.map(() => new THREE.Vector3());
+    l.aoSpheres = makeAoSpheres(l);
   });
 }
 
@@ -1156,6 +1229,7 @@ function step(dt) {
   // garde son éclairage, vu de n'importe quel côté.
   key.position.copy(key.userData.base).applyAxisAngle(THREE.Object3D.DEFAULT_UP, view.yaw);
   rim.position.copy(rim.userData.base).applyAxisAngle(THREE.Object3D.DEFAULT_UP, view.yaw);
+  updateAo();
 }
 
 renderer.setAnimationLoop((now) => {
