@@ -144,7 +144,7 @@ let debug = null;
 
 // Une matière par lettre. Ordre de départ : A fourrure, b éponge, s métal
 // irisé, o balle de tennis, l plastique, u mousse.
-const START = ['fur', 'sponge', 'metal', 'tennis', 'softPlastic', 'moss'];
+const START = ['fur', 'sponge', 'bubble', 'tennis', 'softPlastic', 'moss'];
 
 /** Recopie sur une lettre les réglages de coques de sa matière. */
 function applyShells(l) {

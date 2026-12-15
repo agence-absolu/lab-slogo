@@ -185,6 +185,33 @@ float sWorley(vec3 p) {
   }
   return sqrt(d);
 }
+// Arc-en-ciel stylisé d'un film mince (palette cosinus), d'après Squish.
+vec3 sFilm(float phase) {
+  return 0.5 + 0.5 * cos(6.2831853 * (vec3(0.0, 0.33, 0.67) + phase));
+}
+// Studio procédural, d'après Squish : fond en dégradé sombre, boîte à
+// lumière dans l'axe de la lumière principale (repère monde), bandeau à
+// droite et contre-jour à gauche (repère vue). d : direction monde,
+// dv : la même en repère vue ; low, high : fond bas et haut.
+vec3 sStudio(vec3 d, vec3 dv, float rough, vec3 low, vec3 high) {
+  float blur = 0.03 + rough * 0.45;
+  float dim = 1.0 / (1.0 + rough * 10.0);
+  vec3 c = mix(low, high, smoothstep(-0.3, 1.0, d.y));
+  vec3 key = normalize(vec3(-0.45, 0.75, 0.5));
+  vec3 side = normalize(cross(key, vec3(0.0, 1.0, 0.0)));
+  vec3 lift = cross(side, key);
+  float w = dot(d, key);
+  if (w > 0.0) {
+    vec2 p = vec2(dot(d, side), dot(d, lift)) / w;
+    float box = smoothstep(0.42 + blur, 0.42 - blur, abs(p.x)) * smoothstep(0.26 + blur, 0.26 - blur, abs(p.y));
+    c += vec3(1.0, 0.96, 0.9) * box * 6.0 * dim;
+  }
+  float strip = smoothstep(0.6 - blur, 0.7, dv.x) * smoothstep(0.7 + blur, 0.4 - blur, abs(dv.y));
+  float fill = smoothstep(0.65 - blur, 0.78, -dv.x) * smoothstep(0.45 + blur, 0.2 - blur, abs(dv.y - 0.15));
+  c += vec3(0.85, 0.92, 1.0) * strip * 3.0 * dim;
+  c += vec3(1.0, 0.9, 0.85) * fill * 1.2 * dim;
+  return c;
+}
 // Projection plane choisie selon la normale de repos (poils, feutre).
 vec2 sSurfUv() {
   vec3 a = abs(vRestN);
@@ -433,6 +460,58 @@ export const MATERIALS = {
     fragment: {},
   },
 
+  // Bulle de savon, d'après Squish (webgpu.toys/squish) : pas de film mince
+  // physique, mais un arc-en-ciel stylisé (palette cosinus) qui tourne avec
+  // l'angle de vue et des marbrures de bruit. Il teinte les reflets d'un
+  // studio procédural (boîte à lumière, bandeau, contre-jour) sur fond
+  // sombre, plus un liseré irisé sur les bords. Le corps reste presque noir.
+  bubble: {
+    label: 'Bulle de savon',
+    shells: 0,
+    // Transparente : sur le fond bleu, le corps presque noir de Squish (fait
+    // pour un fond sombre) pesait ; ici, il laisse voir le fond, comme une
+    // vraie bulle, et seuls reflets et liseré restent opaques.
+    make: () => new THREE.MeshStandardMaterial({ color: '#ffffff', metalness: 0, roughness: 1, transparent: true }),
+    props: [],
+    uniforms: {
+      uFilmCycle: u(2.2, 0, 6, 'Arc-en-ciel : tours selon l’angle de vue', 0.05),
+      uFilmMarble: u(0.8, 0, 3, 'Arc-en-ciel : marbrures', 0.05),
+      uFilmMarbleScale: u(3, 0.5, 12, 'Arc-en-ciel : taille des marbrures', 0.1),
+      uFilmShift: u(0, 0, 1, 'Arc-en-ciel : décalage de teinte', 0.01),
+      uFilmReflect: u(1.3, 0, 4, 'Reflets du studio', 0.05),
+      uFilmBlur: u(0.02, 0, 1, 'Reflets : flou', 0.01),
+      uFilmRim: u(0.6, 0, 3, 'Liseré irisé', 0.05),
+      uFilmBody: u(0.04, 0, 1, 'Corps : part de la couleur', 0.01),
+      uFilmColor: c('#ffffff', 'Corps : couleur'),
+      uFilmClear: u(0.8, 0, 1, 'Corps : transparence', 0.01),
+      uStudioDark: c('#020202', 'Studio : bas'),
+      uStudioLight: c('#121213', 'Studio : haut'),
+    },
+    fragment: {
+      output: /* glsl */ `
+        {
+          vec3 n = normalize(normal);
+          vec3 v = normalize(vViewPosition); // vers la caméra
+          float nv = max(dot(n, v), 1e-3);
+          vec3 rv = reflect(-v, n);                      // repère vue
+          vec3 rw = normalize((vec4(rv, 0.0) * viewMatrix).xyz); // repère monde
+          float marble = 0.5 * sNoise(vRest * uFilmMarbleScale)
+            + 0.25 * sNoise(vRest * uFilmMarbleScale * 2.03 + vec3(1.7, 9.2, 3.1))
+            + 0.125 * sNoise(vRest * uFilmMarbleScale * 4.12 + vec3(4.1, 2.3, 7.7));
+          vec3 rainbow = sFilm(nv * uFilmCycle + marble * uFilmMarble + uFilmShift);
+          vec3 studio = sStudio(rw, rv, uFilmBlur, uStudioDark, uStudioLight);
+          outgoingLight = studio * rainbow * uFilmReflect
+            + rainbow * pow(1.0 - nv, 3.0) * uFilmRim
+            + uFilmColor * uFilmBody;
+          // Opacité : celle des reflets et du liseré ; le reste laisse voir
+          // le fond, selon la transparence voulue.
+          float glow = max(max(outgoingLight.r, outgoingLight.g), outgoingLight.b);
+          diffuseColor.a = mix(1.0, clamp(glow * 1.5 + pow(1.0 - nv, 2.0) * 0.6, 0.0, 1.0), uFilmClear);
+        }
+      `,
+    },
+  },
+
   plastic: {
     label: 'Plastique translucide',
     shells: 0,
@@ -515,7 +594,8 @@ export function createMaterial(key, uniforms) {
       .replace('#include <clipping_planes_fragment>', `#include <clipping_planes_fragment>\n${f.discard || ''}`)
       .replace('#include <color_fragment>', `#include <color_fragment>\n${f.color || ''}`)
       .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>\n${f.roughness || ''}`)
-      .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>\n${f.normal || ''}`);
+      .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>\n${f.normal || ''}`)
+      .replace('#include <opaque_fragment>', `${f.output || ''}\n#include <opaque_fragment>`);
   };
   material.customProgramCacheKey = () => `slogo-${key}`;
   return material;
