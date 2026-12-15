@@ -15,7 +15,7 @@ const SHELL_LABELS = {
  * par texture. Les réglages d'une texture valent pour la lettre qui la porte
  * (et pour toutes, avec ?m=…). « Copier » met la config dans le presse-papiers.
  */
-export function createDebug({ letters, tuning, shape, rebuildShape, setLetterMaterial, applyShells, assign, setTangled }) {
+export function createDebug({ letters, tuning, shape, rebuildShape, setLetterMaterial, applyShells, assign, setTangled, replayIntro }) {
   const gui = new GUI({ title: 'Slogo — debugger' });
 
   // Attribution
@@ -51,6 +51,12 @@ export function createDebug({ letters, tuning, shape, rebuildShape, setLetterMat
   // Animation
   const anim = gui.addFolder('Animation');
   anim.add(tuning, 'hold').name('Figer l’amas').onChange((v) => setTangled(v));
+  anim.add({ replayIntro }, 'replayIntro').name('Rejouer l’intro');
+  anim.add(tuning, 'introDelay', 0, 3, 0.05).name('Intro : délai');
+  anim.add(tuning, 'introStagger', 0, 0.3, 0.005).name('Intro : décalage entre lettres');
+  anim.add(tuning, 'introStiffness', 5, 300, 1).name('Intro : raideur du gonflement');
+  anim.add(tuning, 'introDamping', 0.5, 40, 0.5).name('Intro : amorti (rebond)');
+  anim.add(tuning, 'introFlat', 0.01, 1, 0.01).name('Intro : épaisseur de départ');
   anim.add(tuning, 'tangleStiffness', 5, 150, 1).name('Enroulement : raideur');
   anim.add(tuning, 'tangleDamping', 0.5, 25, 0.1).name('Enroulement : amorti');
   anim.add(tuning, 'untangleStiffness', 5, 150, 1).name('Dénouement : raideur');

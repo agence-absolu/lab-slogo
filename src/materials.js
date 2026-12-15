@@ -50,6 +50,7 @@ uniform float uTwist;
 uniform vec4 uWave; // ondulation : angle, amplitude, fréquence, phase
 uniform float uJiggle;
 uniform float uShells;
+uniform vec3 uInflate; // gonflement de l'intro : échelle (x, y, épaisseur)
 uniform float uFurLen;
 uniform vec3 uDrift;
 uniform float uWind; // souffle léger dans les poils
@@ -132,7 +133,9 @@ vec3 slogoSoft(vec3 p) {
 }
 
 vec3 slogoAll(vec3 p) {
-  return slogoSoft(slogoDeform(p));
+  // Intro : la lettre part à plat et se gonfle (normales recalculées par
+  // différences finies : elles suivent).
+  return slogoSoft(slogoDeform(p * uInflate));
 }
 `;
 
@@ -849,6 +852,7 @@ export function letterUniforms() {
     uGrabAt: { value: new THREE.Vector4(0, 0, 0, 1) },
     uGrab: { value: new THREE.Vector3() },
     uHue: { value: 0 },
+    uInflate: { value: new THREE.Vector3(1, 1, 1) },
     uStretch: { value: new THREE.Vector4(1, 0, 0, 0) },
   };
 }

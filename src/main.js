@@ -228,6 +228,8 @@ for (const l of letters) {
   // Repeinte : gonflement de la lettre au changement de matière, et dates
   // de son départ et de l'échange.
   l.pop = { d: 0, v: 0 };
+  // Intro : gonflement, de 0 (à plat) à 1, avec un rebond.
+  l.inflate = { d: reducedMotion ? 1 : 0, v: 0 };
   l.paintAt = null;
   l.swapAt = null;
   // Couleur : décalage de teinte, en fondu d'une valeur à l'autre.
@@ -415,7 +417,7 @@ async function toggleDebug() {
     return;
   }
   const { createDebug } = await import('./debug.js');
-  debug = createDebug({ letters, tuning, shape, rebuildShape, setLetterMaterial, applyShells, assign, setTangled });
+  debug = createDebug({ letters, tuning, shape, rebuildShape, setLetterMaterial, applyShells, assign, setTangled, replayIntro });
 }
 if (param.has('debug')) toggleDebug();
 
@@ -516,6 +518,13 @@ const tuning = {
   shade: 0.2, // assombrissement du bas de l'écran
   vignette: 0.35, // coins assombris (Squish : 0,35)
   grain: 0.012, // grain animé (Squish : 0,012)
+  // Intro, façon Squish : le mot apparaît à plat puis se gonfle d'un coup,
+  // lettre après lettre, avec un rebond.
+  introDelay: 0.6, // s avant le gonflement de la première lettre
+  introStagger: 0.07, // décalage entre deux lettres (s)
+  introStiffness: 60, // ressort du gonflement
+  introDamping: 6, // amorti faible : ça dépasse, puis se pose
+  introFlat: 0.04, // épaisseur de départ (part de l'épaisseur finale)
   orbitReach: 0.9, // distance à l'amas en deçà de laquelle on peut le faire tourner sans le dénouer
   orbitGrace: 0.6, // délai avant de dénouer l'amas quand le curseur en sort de peu (s)
   shadow: 0.65, // intensité des ombres portées entre les lettres (0,65 dans Squish)
@@ -541,7 +550,7 @@ function setTangled(on) {
 }
 
 function hoverTest() {
-  if (tuning.hold || grab || orbit) return;
+  if (tuning.hold || grab || orbit || introRunning()) return;
   // Entrée : sur le logo. Sortie : marge plus large (hystérésis), pour ne
   // pas dénouer au moindre frôlement du bord.
   const m = tangled ? 0.2 : 0.04;
@@ -570,6 +579,21 @@ function hoverTest() {
   }
 }
 let leaveAt = null; // date du dénouement différé (curseur tout près de l'amas)
+
+// Intro : date de départ (rejouable depuis le debugger).
+let introAt = 0;
+let introWas = true;
+function introRunning() {
+  return !reducedMotion && time < introAt + tuning.introDelay + tuning.introStagger * letters.length + 0.8;
+}
+function replayIntro() {
+  setTangled(false);
+  introAt = time;
+  for (const l of letters) {
+    l.inflate.d = 0;
+    l.inflate.v = 0;
+  }
+}
 
 // ---------------------------------------------------------------- saisie
 
@@ -699,6 +723,9 @@ function resize() {
 }
 addEventListener('resize', resize);
 resize();
+// Caméra posée d'emblée à sa place : partie de l'origine, elle reculait
+// pendant la première seconde, en même temps que l'intro.
+camera.position.set(0, 0, camera.userData.distance);
 
 // ---------------------------------------------------------------- boucle
 
@@ -1015,6 +1042,21 @@ function step(dt) {
       }
     }
 
+    // Intro : gonflement par un ressort peu amorti, lettre après lettre.
+    {
+      const go = reducedMotion || time >= introAt + tuning.introDelay + l.index * tuning.introStagger;
+      const k = tuning.introStiffness;
+      const c = reducedMotion ? 2 * Math.sqrt(k) : tuning.introDamping;
+      const h = Math.min(dt, 0.05) / 3;
+      for (let i = 0; i < 3; i++) {
+        l.inflate.v += (k * ((go ? 1 : 0) - l.inflate.d) - c * l.inflate.v) * h;
+        l.inflate.d += l.inflate.v * h;
+      }
+      const f = l.inflate.d;
+      // À plat : un peu plus petite ; le rebond l'épaissit et la grossit un instant.
+      l.uniforms.uInflate.value.set(0.9 + 0.1 * f, 0.9 + 0.1 * f, Math.max(tuning.introFlat + (1 - tuning.introFlat) * f, 0.02));
+    }
+
     // Pose : celle du corps simulé, logo compris.
     l.mesh.position.copy(l.body.x);
     l.mesh.quaternion.copy(l.body.q);
@@ -1050,6 +1092,10 @@ function step(dt) {
   // 2,5 s sans geste (comme Squish). Limitée à ±57° de côté et ±34° en
   // hauteur : au-delà, le survol du logo (plan z = 0) ne tiendrait plus.
   view.idle += dt;
+  // Fin de l'intro : si le curseur est déjà sur le logo, l'amas se forme.
+  const intro = introRunning();
+  if (introWas && !intro && pointerInside) hoverTest();
+  introWas = intro;
   // Dénouement différé : seulement si aucun geste n'a commencé entre-temps.
   if (leaveAt !== null && time >= leaveAt) {
     leaveAt = null;

@@ -10,7 +10,11 @@ import * as THREE from 'three';
  */
 
 /** Même déformation que slogoDeform (materials.js), côté CPU. */
+const inflated = new THREE.Vector3();
+
 export function deform(out, p, u) {
+  // Gonflement de l'intro, comme slogoAll.
+  if (u.uInflate) p = inflated.copy(p).multiply(u.uInflate.value);
   const bend = u.uBend.value;
   const angle = u.uBendAngle.value;
   const twist = u.uTwist.value;
