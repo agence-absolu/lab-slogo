@@ -92,7 +92,15 @@ scene.add(backdrop);
 // ---------------------------------------------------------------- lettres
 
 // Forme des lettres (unités SVG), réglable depuis le debugger.
-const shape = { depth: 46, corner: 22, puff: 7, step: 7 };
+const shape = {
+  depth: 46,
+  corner: 22,
+  puff: 7,
+  step: 7,
+  // Le l, en plastique dur : coins de la silhouette arrondis, dessus moins
+  // bombé et arêtes un peu plus vives, pour quitter l'aspect « bouée ».
+  letters: { 4: { round: 20, puff: 2, corner: 16 } },
+};
 const letters = buildLetters(shape);
 const bounds = logoSize(letters);
 const random = rng(7);
@@ -156,7 +164,7 @@ let debug = null;
 
 // Une matière par lettre. Ordre de départ : A fourrure, b éponge, s métal
 // irisé, o balle de tennis, l plastique, u mousse.
-const START = ['fur', 'corduroy', 'bubble', 'pearl', 'softPlastic', 'moss'];
+const START = ['fur', 'corduroy', 'bubble', 'pearl', 'hardPlastic', 'moss'];
 
 /** Recopie sur une lettre les réglages de coques de sa matière. */
 function applyShells(l) {

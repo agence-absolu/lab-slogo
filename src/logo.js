@@ -241,7 +241,44 @@ function inflate(contours, { step, depth, corner, puff }) {
  * (origine = centre de la boîte englobante) ; `rest` donne sa place dans le
  * logo, lui-même centré sur l'origine.
  */
-export function buildLetters({ step = 7, depth = 46, corner = 22, puff = 7 } = {}) {
+/**
+ * Rectangle aux coins arrondis (rayon r), parcouru dans le même sens que le
+ * contour d'origine.
+ */
+function roundedRect(box, r, clockwise) {
+  const pts = [];
+  const corners = [
+    [box.max.x - r, box.max.y - r, 0],
+    [box.min.x + r, box.max.y - r, 0.5],
+    [box.min.x + r, box.min.y + r, 1],
+    [box.max.x - r, box.min.y + r, 1.5],
+  ];
+  for (const [cx, cy, a0] of corners) {
+    for (let k = 0; k <= 8; k++) {
+      const a = (a0 + k / 16) * Math.PI;
+      pts.push(new THREE.Vector2(cx + Math.cos(a) * r, cy + Math.sin(a) * r));
+    }
+  }
+  return clockwise ? pts.reverse() : pts;
+}
+
+/** Aire signée d'un contour (positive dans le sens trigonométrique). */
+function area(c) {
+  let s = 0;
+  for (let i = 0; i < c.length; i++) {
+    const a = c[i];
+    const b = c[(i + 1) % c.length];
+    s += a.x * b.y - b.x * a.y;
+  }
+  return s / 2;
+}
+
+/**
+ * `letters` : réglages propres à certaines lettres, par indice (0 = A),
+ * qui remplacent ceux de la forme : `{ corner, puff, round }`. `round`
+ * arrondit les coins d'une lettre rectangulaire (le l), en unités SVG.
+ */
+export function buildLetters({ step = 7, depth = 46, corner = 22, puff = 7, letters: own = {} } = {}) {
   const svg = `<svg xmlns="http://www.w3.org/2000/svg"><path d="${LOGO_D}"/></svg>`;
   const data = new SVGLoader().parse(svg);
   const shapes = data.paths.flatMap((p) => p.toShapes(true));
@@ -261,7 +298,18 @@ export function buildLetters({ step = 7, depth = 46, corner = 22, puff = 7 } = {
   const logoCenter = logoBox.getCenter(new THREE.Vector2());
 
   return letters.map((l, i) => {
-    const { positions, index, samples } = inflate(l.contours, { step, depth, corner, puff });
+    const o = { corner, puff, ...own[i] };
+    o.corner = Math.min(o.corner, depth - 1);
+    // Lettre rectangulaire (sans trou, qui remplit sa boîte) : coins arrondis.
+    if (o.round > 0 && l.contours.length === 1) {
+      const size = l.box.getSize(new THREE.Vector2());
+      const a = area(l.contours[0]);
+      if (Math.abs(a) > size.x * size.y * 0.97) {
+        const r = Math.min(o.round, size.x / 2 - 0.5, size.y / 2 - 0.5);
+        l.contours = [roundedRect(l.box, r, a < 0)];
+      }
+    }
+    const { positions, index, samples } = inflate(l.contours, { step, depth, corner: o.corner, puff: o.puff });
     const c = l.box.getCenter(new THREE.Vector2());
     const logoUv = new Float32Array((positions.length / 3) * 2);
     for (let v = 0; v < positions.length / 3; v++) {
@@ -280,8 +328,8 @@ export function buildLetters({ step = 7, depth = 46, corner = 22, puff = 7 } = {
     geometry.computeVertexNormals();
     geometry.userData.samples = samples.map((s) => ({ x: (s.x - c.x) * SCALE, y: (s.y - c.y) * SCALE, d: s.d * SCALE }));
     geometry.userData.depth = depth * SCALE;
-    geometry.userData.corner = corner * SCALE;
-    geometry.userData.puff = puff * SCALE;
+    geometry.userData.corner = o.corner * SCALE;
+    geometry.userData.puff = o.puff * SCALE;
     const size = l.box.getSize(new THREE.Vector2()).multiplyScalar(SCALE);
     return {
       index: i,

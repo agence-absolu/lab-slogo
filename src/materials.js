@@ -592,6 +592,49 @@ export const MATERIALS = {
     },
   },
 
+  // Plastique dur translucide orange, comme un bloc de résine ou un feu de
+  // vélo : surface lisse et vernie, la lumière traverse et se teinte selon
+  // l'épaisseur, et une lueur intérieure éclaire la matière, plus forte au
+  // cœur (vu de face) qu'en bordure.
+  hardPlastic: {
+    label: 'Plastique dur orange',
+    shells: 0,
+    make: () =>
+      new THREE.MeshPhysicalMaterial({
+        color: '#ffd2a8',
+        roughness: 0.05,
+        transmission: 1,
+        thickness: 0.8,
+        ior: 1.5,
+        attenuationColor: new THREE.Color('#ff6a00'),
+        attenuationDistance: 1.1,
+        clearcoat: 1,
+        clearcoatRoughness: 0.04,
+        specularIntensity: 1,
+      }),
+    props: ['color', 'roughness', 'transmission', 'thickness', 'ior', 'attenuationColor', 'attenuationDistance', 'clearcoat'],
+    uniforms: {
+      uGlowColor: c('#ff7a1a', 'Lueur intérieure : couleur'),
+      uGlow: u(0.7, 0, 4, 'Lueur intérieure : intensité', 0.01),
+      uGlowCore: u(3, 0, 6, 'Lueur intérieure : concentration au cœur', 0.1),
+      uGlowPulse: u(0.15, 0, 1, 'Lueur intérieure : respiration', 0.01),
+    },
+    fragment: {
+      output: /* glsl */ `
+        {
+          vec3 n = normalize(normal);
+          vec3 v = normalize(vViewPosition);
+          float nv = max(dot(n, v), 0.0);
+          // Lueur : plus dense là où le regard traverse le plus de matière,
+          // avec une respiration lente et des variations douces dans la masse.
+          float mass = 0.75 + 0.5 * sNoise(vRest * 3.0 + uTime * 0.15);
+          float pulse = 1.0 + uGlowPulse * sin(uTime * 1.3);
+          outgoingLight += uGlowColor * uGlow * pow(nv, uGlowCore) * mass * pulse;
+        }
+      `,
+    },
+  },
+
   plastic: {
     label: 'Plastique translucide',
     shells: 0,
