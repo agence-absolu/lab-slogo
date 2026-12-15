@@ -70,6 +70,8 @@ export function createDebug({ letters, tuning, shape, rebuildShape, setLetterMat
   back.add(tuning, 'shadow', 0, 1, 0.01).name('Ombres portées : intensité');
   back.add(tuning, 'vignette', 0, 1.5, 0.01).name('Vignettage');
   back.add(tuning, 'grain', 0, 0.08, 0.001).name('Grain');
+  back.add(tuning, 'orbitReach', 0, 2, 0.05).name('Rotation : portée autour de l\'amas');
+  back.add(tuning, 'orbitGrace', 0, 2, 0.05).name('Rotation : délai avant dénouement');
   back.close();
 
   const phys = gui.addFolder('Physique de l’amas');

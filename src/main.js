@@ -3,7 +3,7 @@ import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { buildLetters, logoSize } from './logo.js';
 import { Heap, deform, makeProxies } from './physics.js';
-import { MATERIALS, MATERIAL_KEYS, createMaterial, createShadowMaterial, letterUniforms } from './materials.js';
+import { MATERIALS, createMaterial, createShadowMaterial, letterUniforms } from './materials.js';
 
 const MAX_SHELLS = 48;
 const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -53,6 +53,9 @@ key.shadow.normalBias = 0.025;
 Object.assign(key.shadow.camera, { left: -3.6, right: 3.6, top: 3.6, bottom: -3.6, near: 1, far: 16 });
 const rim = new THREE.DirectionalLight('#cfe0ff', 1.4);
 rim.position.set(4, -1, -3);
+// Positions de base : les lumières tournent avec la vue (voir step).
+key.userData.base = key.position.clone();
+rim.userData.base = rim.position.clone();
 scene.add(key, rim, new THREE.HemisphereLight('#ffffff', '#404050', 0.5));
 
 // Fond : bleu Absolu et grille du hero de la home (même motif que le CSS de
@@ -339,14 +342,15 @@ function assign(keys) {
 }
 
 /**
- * Redistribue les matières, toutes différentes, prises parmi les sept : chaque
- * lettre change de matière.
+ * Redistribue les six matières du logo (START) entre les lettres : chaque
+ * lettre change de matière. Les autres matières (éponge, balle de tennis,
+ * métal…) restent dans le debugger, hors du mélange.
  */
 function nextKeys() {
   const before = letters.map((l) => l.key);
   let keys;
   do {
-    keys = MATERIAL_KEYS.slice();
+    keys = START.slice();
     for (let i = keys.length - 1; i > 0; i--) {
       const j = Math.floor(Math.random() * (i + 1));
       [keys[i], keys[j]] = [keys[j], keys[i]];
@@ -512,6 +516,8 @@ const tuning = {
   shade: 0.2, // assombrissement du bas de l'écran
   vignette: 0.35, // coins assombris (Squish : 0,35)
   grain: 0.012, // grain animé (Squish : 0,012)
+  orbitReach: 0.9, // distance à l'amas en deçà de laquelle on peut le faire tourner sans le dénouer
+  orbitGrace: 0.6, // délai avant de dénouer l'amas quand le curseur en sort de peu (s)
   shadow: 0.65, // intensité des ombres portées entre les lettres (0,65 dans Squish)
 };
 
@@ -535,7 +541,7 @@ function setTangled(on) {
 }
 
 function hoverTest() {
-  if (tuning.hold || grab) return;
+  if (tuning.hold || grab || orbit) return;
   // Entrée : sur le logo. Sortie : marge plus large (hystérésis), pour ne
   // pas dénouer au moindre frôlement du bord.
   const m = tangled ? 0.2 : 0.04;
@@ -547,9 +553,23 @@ function hoverTest() {
   // Une fois formé, l'amas reste tant que le curseur est dessus (ou tout près).
   const onHeap =
     tangled &&
-    letters.some((l) => Math.hypot(l.mesh.position.x - pointerWorld.x, l.mesh.position.y - pointerWorld.y) < l.body.radius + 0.3);
-  setTangled(onLogo || onHeap);
+    letters.some((l) => raycaster.ray.distanceToPoint(l.mesh.position) < l.body.radius + 0.3);
+  // Tout près de l'amas, il ne se dénoue qu'après un court délai : le temps
+  // d'appuyer sur le fond pour le faire tourner (il reste alors formé).
+  const nearHeap =
+    tangled &&
+    letters.some((l) => raycaster.ray.distanceToPoint(l.mesh.position) < l.body.radius + tuning.orbitReach);
+  if (onLogo || onHeap) {
+    leaveAt = null;
+    setTangled(true);
+  } else if (nearHeap) {
+    leaveAt ??= time + tuning.orbitGrace;
+  } else {
+    leaveAt = null;
+    setTangled(false);
+  }
 }
+let leaveAt = null; // date du dénouement différé (curseur tout près de l'amas)
 
 // ---------------------------------------------------------------- saisie
 
@@ -580,6 +600,12 @@ function pick() {
 // Clic court (sans glisser) sur une lettre : repeinte depuis cette lettre.
 let down = null;
 
+// Rotation de la vue, façon Squish : glisser sur le fond fait tourner la
+// caméra autour de l'amas, avec de l'inertie au lâcher ; sans geste pendant
+// 2,5 s, elle revient lentement de face.
+let orbit = null; // dernière position du pointeur pendant le glisser
+const view = { yaw: 0, pitch: 0, vYaw: 0, vPitch: 0, idle: 0 };
+
 /** Lettre dont le centre est le plus proche du rayon du curseur. */
 function nearestLetter() {
   let best = letters[0];
@@ -598,17 +624,32 @@ function release(e) {
   // Clic court : repeinte depuis la lettre cliquée, ou à défaut la plus
   // proche du curseur (l'amas bouge : viser juste n'est pas exigé). Au
   // doigt, seul un appui sur une lettre repeint.
+  // Au doigt, un appui bref sur le fond noue ou dénoue l'amas.
   if (down && e && Math.hypot(e.clientX - down.x, e.clientY - down.y) < 8 && performance.now() - down.t < 400) {
     if (down.l || e.pointerType !== 'touch') recolor(letters.indexOf(down.l ?? nearestLetter()));
+    else setTangled(!tangled);
   }
   down = null;
-  if (!grab) return;
-  grab = null;
-  document.documentElement.classList.remove('is-grabbing');
-  hoverTest();
+  view.idle = 0;
+  const was = grab || orbit;
+  orbit = null;
+  if (grab) {
+    grab = null;
+    document.documentElement.classList.remove('is-grabbing');
+  }
+  if (was && e?.pointerType !== 'touch') hoverTest();
 }
 
 addEventListener('pointermove', (e) => {
+  if (orbit) {
+    view.vYaw = -(e.clientX - orbit.x) * 0.006;
+    view.vPitch = -(e.clientY - orbit.y) * 0.004;
+    view.yaw = THREE.MathUtils.clamp(view.yaw + view.vYaw, -1, 1);
+    view.pitch = THREE.MathUtils.clamp(view.pitch + view.vPitch, -0.6, 0.6);
+    orbit.x = e.clientX;
+    orbit.y = e.clientY;
+    view.idle = 0;
+  }
   if (e.pointerType === 'touch' && !grab) return;
   updatePointer(e);
   hoverTest();
@@ -630,10 +671,16 @@ canvas.addEventListener('pointerdown', (e) => {
     canvas.setPointerCapture(e.pointerId);
     document.documentElement.classList.add('is-grabbing');
     e.preventDefault();
-  } else if (e.pointerType === 'touch' && !hit) {
-    setTangled(!tangled);
+  } else if (!hit && e.button === 0) {
+    // Fond : la vue tourne au glisser.
+    orbit = { x: e.clientX, y: e.clientY };
+    leaveAt = null;
+    view.vYaw = view.vPitch = 0;
+    canvas.setPointerCapture(e.pointerId);
+    document.documentElement.classList.add('is-orbiting');
   }
 });
+canvas.addEventListener('lostpointercapture', () => document.documentElement.classList.remove('is-orbiting'));
 canvas.addEventListener('pointerup', release);
 canvas.addEventListener('pointercancel', release);
 
@@ -999,12 +1046,41 @@ function step(dt) {
     u.uWind.value = reducedMotion ? 0 : (def.wind || 0) * Math.min(Math.max(l.p, 0), 1);
   }
 
-  // Caméra : légère parallaxe au curseur.
+  // Rotation de la vue : inertie au lâcher, puis retour de face après
+  // 2,5 s sans geste (comme Squish). Limitée à ±57° de côté et ±34° en
+  // hauteur : au-delà, le survol du logo (plan z = 0) ne tiendrait plus.
+  view.idle += dt;
+  // Dénouement différé : seulement si aucun geste n'a commencé entre-temps.
+  if (leaveAt !== null && time >= leaveAt) {
+    leaveAt = null;
+    if (!orbit && !grab && !tuning.hold) setTangled(false);
+  }
+  if (!orbit) {
+    const fade = Math.exp(-dt * 3);
+    view.vYaw *= fade;
+    view.vPitch *= fade;
+    view.yaw = THREE.MathUtils.clamp(view.yaw + view.vYaw * dt * 60, -1, 1);
+    view.pitch = THREE.MathUtils.clamp(view.pitch + view.vPitch * dt * 60, -0.6, 0.6);
+    if (view.idle > 2.5) {
+      const back = 1 - Math.exp(-dt * 0.8);
+      view.yaw -= view.yaw * back;
+      view.pitch -= view.pitch * back;
+    }
+  }
+
+  // Caméra : sur une sphère autour de l'origine, plus une légère parallaxe
+  // au curseur.
   const px = THREE.MathUtils.clamp(pointer.x, -1, 1);
   const py = THREE.MathUtils.clamp(pointer.y, -1, 1);
   const d = camera.userData.distance;
-  camera.position.lerp(tmpV.set(px * 0.35, py * 0.2, d), 0.05);
+  const cp = Math.cos(view.pitch);
+  tmpV.set(Math.sin(view.yaw) * cp * d + px * 0.35 * Math.cos(view.yaw), Math.sin(view.pitch) * d + py * 0.2, Math.cos(view.yaw) * cp * d - px * 0.35 * Math.sin(view.yaw));
+  camera.position.lerp(tmpV, orbit ? 0.35 : 0.08);
   camera.lookAt(0, 0, 0);
+  // Les lumières tournent avec la vue, comme le soleil de Squish : l'amas
+  // garde son éclairage, vu de n'importe quel côté.
+  key.position.copy(key.userData.base).applyAxisAngle(THREE.Object3D.DEFAULT_UP, view.yaw);
+  rim.position.copy(rim.userData.base).applyAxisAngle(THREE.Object3D.DEFAULT_UP, view.yaw);
 }
 
 renderer.setAnimationLoop((now) => {
