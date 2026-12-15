@@ -3,7 +3,7 @@ import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { buildLetters, logoSize } from './logo.js';
 import { Heap, deform, makeProxies } from './physics.js';
-import { MATERIALS, MATERIAL_KEYS, createMaterial, letterUniforms } from './materials.js';
+import { MATERIALS, MATERIAL_KEYS, createMaterial, createShadowMaterial, letterUniforms } from './materials.js';
 
 const MAX_SHELLS = 48;
 const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -37,7 +37,20 @@ scene.environmentIntensity = 0.9;
 const camera = new THREE.PerspectiveCamera(26, 1, 0.1, 100);
 
 const key = new THREE.DirectionalLight('#fff4e8', 2.2);
-key.position.set(-3, 4, 5);
+// Direction du soleil de Squish (−0,5 ; 0,82 ; 0,55) : plus haute que
+// l'ancienne (−3, 4, 5), presque dans l'axe de la caméra, qui cachait les
+// ombres portées derrière les lettres qui les projettent.
+key.position.set(-0.5, 0.82, 0.55).multiplyScalar(8);
+// Ombres portées entre les lettres, comme dans Squish (intensité 0,65) :
+// elles font lire l'empilement de l'amas. Pas de sol : seules les lettres
+// en reçoivent.
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+key.castShadow = true;
+key.shadow.mapSize.set(2048, 2048);
+key.shadow.bias = -0.0004;
+key.shadow.normalBias = 0.025;
+Object.assign(key.shadow.camera, { left: -3.6, right: 3.6, top: 3.6, bottom: -3.6, near: 1, far: 16 });
 const rim = new THREE.DirectionalLight('#cfe0ff', 1.4);
 rim.position.set(4, -1, -3);
 scene.add(key, rim, new THREE.HemisphereLight('#ffffff', '#404050', 0.5));
@@ -118,10 +131,14 @@ for (const l of letters) {
   l.materials = {};
   l.mesh = new THREE.InstancedMesh(l.geometry, undefined, MAX_SHELLS + 1);
   l.mesh.frustumCulled = false;
+  l.mesh.castShadow = true;
+  l.mesh.receiveShadow = true;
+  l.mesh.customDepthMaterial = createShadowMaterial(l.uniforms);
   heap.add(l.mesh);
   // Ailettes des matières à poils, enfant du maillage (même pose).
   l.fins = new THREE.Mesh(makeFins(l.geometry));
   l.fins.frustumCulled = false;
+  l.fins.receiveShadow = true;
   l.fins.visible = false;
   l.finMaterials = {};
   l.mesh.add(l.fins);
@@ -446,6 +463,7 @@ const tuning = {
   // Fond, d'après Squish
   glow: 0.25, // halo lumineux derrière l’amas (0,45 dans Squish, sur fond sombre)
   shade: 0.2, // assombrissement du bas de l'écran
+  shadow: 0.65, // intensité des ombres portées entre les lettres (0,65 dans Squish)
 };
 
 let pointerInside = false;
@@ -773,6 +791,7 @@ function step(dt) {
   time += dt;
   backdropUniforms.uGlow.value = tuning.glow;
   backdropUniforms.uShade.value = tuning.shade;
+  key.shadow.intensity = tuning.shadow;
 
   // Curseur : rayon caméra, et vitesse lissée dans le plan du logo.
   raycaster.setFromCamera(pointer, camera);

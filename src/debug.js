@@ -67,6 +67,7 @@ export function createDebug({ letters, tuning, shape, rebuildShape, setLetterMat
   const back = gui.addFolder('Fond');
   back.add(tuning, 'glow', 0, 2, 0.01).name('Halo lumineux');
   back.add(tuning, 'shade', 0, 0.6, 0.01).name('Assombrissement du bas');
+  back.add(tuning, 'shadow', 0, 1, 0.01).name('Ombres portées : intensité');
   back.close();
 
   const phys = gui.addFolder('Physique de l’amas');

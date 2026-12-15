@@ -840,6 +840,26 @@ export function letterUniforms() {
 }
 
 /** Instancie la matière `key` pour une lettre. */
+/**
+ * Matériau de la passe d'ombre : la même déformation que la lettre dessinée
+ * (sinon l'ombre resterait celle de la lettre au repos). Seule la surface
+ * porte une ombre : les coques des poils sont écrasées en un point.
+ */
+export function createShadowMaterial(uniforms) {
+  const material = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking });
+  material.onBeforeCompile = (shader) => {
+    Object.assign(shader.uniforms, uniforms);
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', `#include <common>\n${VERTEX_HEAD}`)
+      .replace(
+        '#include <begin_vertex>',
+        `${VERTEX_NORMAL}\nvec3 transformed = gl_InstanceID > 0 ? vec3(0.0) : sP;`,
+      );
+  };
+  material.customProgramCacheKey = () => 'slogo-shadow';
+  return material;
+}
+
 export function createMaterial(key, uniforms, fin = false) {
   const def = MATERIALS[key];
   const material = def.make();
