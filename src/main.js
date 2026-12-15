@@ -525,6 +525,11 @@ const tuning = {
   introStiffness: 60, // ressort du gonflement
   introDamping: 6, // amorti faible : ça dépasse, puis se pose
   introFlat: 0.04, // épaisseur de départ (part de l'épaisseur finale)
+  // Cadrage automatique, façon Squish : la caméra cadre le mot, puis l'amas
+  // (plus compact) quand il se forme, et suit son centre.
+  autoFrame: true,
+  frameMargin: 1, // marge autour de l'amas (1 = l'amas touche le bord)
+  frameSpeed: 2, // vitesse de recadrage (s⁻¹)
   orbitReach: 0.9, // distance à l'amas en deçà de laquelle on peut le faire tourner sans le dénouer
   orbitGrace: 0.6, // délai avant de dénouer l'amas quand le curseur en sort de peu (s)
   shadow: 0.65, // intensité des ombres portées entre les lettres (0,65 dans Squish)
@@ -628,7 +633,8 @@ let down = null;
 // caméra autour de l'amas, avec de l'inertie au lâcher ; sans geste pendant
 // 2,5 s, elle revient lentement de face.
 let orbit = null; // dernière position du pointeur pendant le glisser
-const view = { yaw: 0, pitch: 0, vYaw: 0, vPitch: 0, idle: 0 };
+const view = { yaw: 0, pitch: 0, vYaw: 0, vPitch: 0, idle: 0, distance: 0, target: new THREE.Vector3() };
+const heapCentroid = new THREE.Vector3();
 
 /** Lettre dont le centre est le plus proche du rayon du curseur. */
 function nearestLetter() {
@@ -1116,13 +1122,36 @@ function step(dt) {
 
   // Caméra : sur une sphère autour de l'origine, plus une légère parallaxe
   // au curseur.
+  // Cadrage : du mot à l'amas selon l'avancement moyen des lettres. L'amas
+  // est cadré par la sphère qui englobe les lettres autour de leur centre.
+  const word = camera.userData.distance;
+  const formed = letters.reduce((s, l) => s + THREE.MathUtils.clamp(l.p, 0, 1), 0) / letters.length;
+  const blend = tuning.autoFrame ? formed * formed * (3 - 2 * formed) : 0;
+  let wantDistance = word;
+  heapCentroid.set(0, 0, 0);
+  if (blend > 0) {
+    for (const l of letters) heapCentroid.add(l.body.x);
+    heapCentroid.divideScalar(letters.length);
+    let radius = 0;
+    for (const l of letters) radius = Math.max(radius, l.body.x.distanceTo(heapCentroid) + l.body.radius * 0.6);
+    const t = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
+    const heapDistance = (radius * tuning.frameMargin) / (t * Math.min(camera.aspect, 1));
+    wantDistance = word + (heapDistance - word) * blend;
+    heapCentroid.multiplyScalar(blend);
+  }
+  const follow = 1 - Math.exp(-dt * tuning.frameSpeed);
+  if (!view.distance) view.distance = word;
+  view.distance += (wantDistance - view.distance) * follow;
+  view.target.lerp(heapCentroid, follow * 0.75);
+
   const px = THREE.MathUtils.clamp(pointer.x, -1, 1);
   const py = THREE.MathUtils.clamp(pointer.y, -1, 1);
-  const d = camera.userData.distance;
+  const d = view.distance;
   const cp = Math.cos(view.pitch);
   tmpV.set(Math.sin(view.yaw) * cp * d + px * 0.35 * Math.cos(view.yaw), Math.sin(view.pitch) * d + py * 0.2, Math.cos(view.yaw) * cp * d - px * 0.35 * Math.sin(view.yaw));
+  tmpV.add(view.target);
   camera.position.lerp(tmpV, orbit ? 0.35 : 0.08);
-  camera.lookAt(0, 0, 0);
+  camera.lookAt(view.target);
   // Les lumières tournent avec la vue, comme le soleil de Squish : l'amas
   // garde son éclairage, vu de n'importe quel côté.
   key.position.copy(key.userData.base).applyAxisAngle(THREE.Object3D.DEFAULT_UP, view.yaw);

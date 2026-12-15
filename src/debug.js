@@ -76,6 +76,9 @@ export function createDebug({ letters, tuning, shape, rebuildShape, setLetterMat
   back.add(tuning, 'shadow', 0, 1, 0.01).name('Ombres portées : intensité');
   back.add(tuning, 'vignette', 0, 1.5, 0.01).name('Vignettage');
   back.add(tuning, 'grain', 0, 0.08, 0.001).name('Grain');
+  back.add(tuning, 'autoFrame').name('Cadrage automatique');
+  back.add(tuning, 'frameMargin', 0.6, 2.5, 0.05).name('Cadrage : marge autour de l\'amas');
+  back.add(tuning, 'frameSpeed', 0.2, 8, 0.1).name('Cadrage : vitesse');
   back.add(tuning, 'orbitReach', 0, 2, 0.05).name('Rotation : portée autour de l\'amas');
   back.add(tuning, 'orbitGrace', 0, 2, 0.05).name('Rotation : délai avant dénouement');
   back.close();
